@@ -83,7 +83,8 @@ test('run() starts autostart tunnels that are not running, skips running ones, i
   makeTunnel(dataDir, 'broken-flagged', { withCredentials: false });
   setAutostart('broken-flagged', true);
 
-  const summary = mod.run();
+  // settleMs:0 — the stand-in "cloudflared" (node) exits at once, which the post-start liveness check would flag.
+  const summary = mod.run({ settleMs: 0 });
   t.after(() => { try { runtime.nativeStop('stopped-flagged'); } catch {} });
 
   assert.equal(summary.mode, 'native');
@@ -145,4 +146,57 @@ test('run() reports the gate as already running when it needs no restart', (t) =
 
   const summary = mod.run();
   assert.deepEqual(summary.gate, { needed: true, started: false, tunnels: ['gated'] });
+});
+
+test('run({online:false}) starts nothing and reports flagged-not-running tunnels as pending; the next online run starts them', (t) => {
+  const root = makeTempRoot();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autostart-test-data-'));
+  const { mod, runtime, cloudflaredBin } = loadModule(root, dataDir);
+  t.mock.method(cloudflaredBin, 'getCloudflaredPath', () => process.execPath);
+  const { setAutostart } = require(path.join(root, 'scripts', 'tunnel-meta.js'));
+
+  makeTunnel(dataDir, 'waiting');
+  setAutostart('waiting', true);
+  makeTunnel(dataDir, 'up');
+  setAutostart('up', true);
+  const runDir = runtime.getRuntimeDir('up');
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, '.pid'), String(process.pid));
+
+  const offline = mod.run({ online: false });
+  assert.equal(offline.offline, true);
+  assert.deepEqual(offline.pending, ['waiting']);
+  assert.deepEqual(offline.started, []);
+  assert.deepEqual(offline.skipped, ['up']);
+  assert.equal(fs.existsSync(path.join(runtime.getRuntimeDir('waiting'), '.pid')), false, 'must not spawn while offline');
+
+  t.after(() => { try { runtime.nativeStop('waiting'); } catch {} });
+  const online = mod.run({ online: true, settleMs: 0 });
+  assert.deepEqual(online.started, ['waiting']);
+  assert.equal(online.offline, undefined);
+});
+
+test('run() reports a native tunnel that exits right after start (cloudflared with no DNS) as failed, not started', (t) => {
+  const root = makeTempRoot();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autostart-test-data-'));
+  const { mod, cloudflaredBin } = loadModule(root, dataDir);
+  // node invoked as `node tunnel --config ...` exits immediately, like cloudflared failing to resolve its edge.
+  t.mock.method(cloudflaredBin, 'getCloudflaredPath', () => process.execPath);
+  const { setAutostart } = require(path.join(root, 'scripts', 'tunnel-meta.js'));
+  makeTunnel(dataDir, 'dies');
+  setAutostart('dies', true);
+
+  const summary = mod.run({ settleMs: 5000 });
+  assert.deepEqual(summary.started, []);
+  assert.equal(summary.failed.length, 1);
+  assert.equal(summary.failed[0].name, 'dies');
+  assert.match(summary.failed[0].error, /exited right after start/);
+});
+
+test('checkConnectivity() is true for a resolvable host and false for an unresolvable one', async () => {
+  const root = makeTempRoot();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autostart-test-data-'));
+  const { runtime } = loadModule(root, dataDir);
+  assert.equal(await runtime.checkConnectivity({ host: 'localhost' }), true);
+  assert.equal(await runtime.checkConnectivity({ host: 'nonexistent.invalid' }), false);
 });

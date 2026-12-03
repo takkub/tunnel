@@ -612,6 +612,22 @@ function getDockerTunnelNames() {
   });
 }
 
+// Can this machine resolve the Cloudflare tunnel edge right now? cloudflared's
+// first step is resolving that name; with no DNS (offline at boot) it exits
+// within ~1s ("failed to resolve any edge address") rather than retrying, so
+// starting it then just leaves the tunnel dead. Cross-platform (plain
+// getaddrinfo, no OS commands) and bounded by timeoutMs so it never hangs.
+async function checkConnectivity({ host = 'region1.v2.argotunnel.com', timeoutMs = 4000 } = {}) {
+  let timer;
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); });
+  const lookup = require('dns').promises.lookup(host).then(() => true, () => false);
+  try {
+    return await Promise.race([lookup, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
   ROOT,
   DATA_DIR,
@@ -643,4 +659,6 @@ module.exports = {
   getTunnelNames,
   getDockerTunnelNames,
   generateLaunchers,
+  checkConnectivity,
+  sleepSync,
 };

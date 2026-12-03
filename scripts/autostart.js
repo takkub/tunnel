@@ -2,12 +2,15 @@
 // running. Respects docker/native mode per tunnel-ctrl.js's start path.
 // Usage: node autostart.js [--json]
 'use strict';
+const fs = require('fs');
+const path = require('path');
 const {
-  getEffectiveMode,
+  getEffectiveMode, getRuntimeDir,
   getTunnelNames, getDockerTunnelNames,
   dockerStart, dockerStatus,
   nativeStart, nativeRunning,
   getCloudflaredProcesses,
+  isAlive, sleepSync, checkConnectivity,
 } = require('./runtime');
 const { getAutostart } = require('./tunnel-meta');
 const authGate = require('./auth-gate');
@@ -40,7 +43,22 @@ function ensureGateForEnabledTunnels(mode, allNames) {
   }
 }
 
-function run() {
+// cloudflared with no DNS (offline at boot) exits ~1s after launch instead of
+// retrying — so a "started" native tunnel is only really started if its pid is
+// still alive after this window. One shared wait for all tunnels started in a run.
+const SETTLE_MS = 3000;
+
+function tailLog(name) {
+  try {
+    const lines = fs.readFileSync(path.join(getRuntimeDir(name), '.log'), 'utf8').trim().split('\n');
+    return lines[lines.length - 1].trim().slice(0, 200);
+  } catch { return ''; }
+}
+
+// opts.online === false: the caller already found no connectivity — don't spawn
+// anything (it would just die), report the flagged-but-not-running tunnels as
+// `pending` so the caller can retry once the network is back. Undefined = assume online.
+function run({ online, settleMs = SETTLE_MS } = {}) {
   const mode = getEffectiveMode();
   const allNames = listCandidateNames(mode);
   const names = allNames.filter(getAutostart);
@@ -49,6 +67,8 @@ function run() {
   const started = [];
   const skipped = [];
   const failed = [];
+  const pending = [];
+  const startedPids = new Map();
 
   for (const name of names) {
     const isDocker = dockerStatus(name);
@@ -57,8 +77,12 @@ function run() {
       skipped.push(name);
       continue;
     }
+    if (online === false) {
+      pending.push(name);
+      continue;
+    }
     try {
-      if (mode === 'native') nativeStart(name);
+      if (mode === 'native') startedPids.set(name, nativeStart(name));
       else dockerStart(name);
       started.push(name);
     } catch (err) {
@@ -66,16 +90,28 @@ function run() {
     }
   }
 
+  if (startedPids.size && settleMs > 0) {
+    const deadline = Date.now() + settleMs;
+    while (Date.now() < deadline && [...startedPids.values()].every(isAlive)) sleepSync(200);
+    for (const [name, pid] of startedPids) {
+      if (isAlive(pid)) continue;
+      started.splice(started.indexOf(name), 1);
+      const last = tailLog(name);
+      failed.push({ name, error: `exited right after start${last ? ` (${last})` : ''}` });
+    }
+  }
+
   const gate = ensureGateForEnabledTunnels(mode, allNames);
 
-  return { mode, started, skipped, failed, gate };
+  return { mode, started, skipped, failed, gate, ...(online === false ? { offline: true, pending } : {}) };
 }
 
-function main() {
+async function main() {
   const jsonOutput = process.argv.includes('--json');
   let summary;
   try {
-    summary = run();
+    const online = await checkConnectivity();
+    summary = run({ online });
   } catch (err) {
     process.stderr.write(`Fatal: ${err.message}\n`);
     process.exit(1);
@@ -88,6 +124,7 @@ function main() {
     console.log(`Mode: ${summary.mode}`);
     console.log(`Started: ${summary.started.length ? summary.started.join(', ') : '(none)'}`);
     console.log(`Skipped (already running): ${summary.skipped.length ? summary.skipped.join(', ') : '(none)'}`);
+    if (summary.offline) console.log(`Offline — waiting to start: ${summary.pending.length ? summary.pending.join(', ') : '(none)'}`);
     if (summary.failed.length) {
       console.log(`Failed: ${summary.failed.map(f => `${f.name} (${f.error})`).join(', ')}`);
     }

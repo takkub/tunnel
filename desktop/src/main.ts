@@ -24,6 +24,7 @@ let tray: Tray | null = null
 let serverUrl = ''
 let quitting = false
 let downloadedUpdateVersion: string | null = null
+let autostartRetryTimer: NodeJS.Timeout | null = null
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -45,6 +46,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     quitting = true
+    if (autostartRetryTimer) clearTimeout(autostartRetryTimer)
     stopServer()
   })
 }
@@ -192,19 +194,37 @@ async function runTrayAction(label: string, action: () => Promise<void>) {
   }
 }
 
+// Booting with no internet makes cloudflared exit right away, so one
+// fire-and-forget run would leave every flagged tunnel dead for good. While the
+// run reports offline, poll (cheap DNS check inside autostart.js) until the
+// network is back; real failures get a bounded number of retries. Re-running is
+// idempotent — autostart.js skips tunnels already running and nativeStart
+// refuses a double-start.
+const AUTOSTART_RETRY_MS = 30_000
+const AUTOSTART_MAX_FAILURE_RETRIES = 5
+
 // Fire-and-forget: never blocks window/tray creation on the autostart run.
-function autostartTunnelsIfEnabled() {
+function autostartTunnelsIfEnabled(failedAttempts = 0, firstRun = true) {
+  autostartRetryTimer = null
   if (readDesktopSettings().autostartTunnelsOnLaunch === false) return
+  const retry = (nextFailed: number) => {
+    if (quitting) return
+    autostartRetryTimer = setTimeout(() => autostartTunnelsIfEnabled(nextFailed, false), AUTOSTART_RETRY_MS)
+  }
   runAutostartTunnels()
     .then(summary => {
       log(`[autostart] ${formatAutostartSummary(summary)}`)
-      showAutostartNotification(summary)
+      // Stay quiet while waiting for the network — notify on the first run and whenever a retry actually started something.
+      if (!summary.offline && (firstRun || summary.started.length)) showAutostartNotification(summary)
+      if (summary.offline) retry(failedAttempts)
+      else if (summary.failed.length && failedAttempts < AUTOSTART_MAX_FAILURE_RETRIES) retry(failedAttempts + 1)
     })
     .catch(err => {
       log(`[autostart] failed: ${(err as Error).message}`)
-      if (Notification.isSupported()) {
+      if (firstRun && Notification.isSupported()) {
         new Notification({ title: 'Autostart Tunnels — failed', body: (err as Error).message }).show()
       }
+      if (failedAttempts < AUTOSTART_MAX_FAILURE_RETRIES) retry(failedAttempts + 1)
     })
 }
 

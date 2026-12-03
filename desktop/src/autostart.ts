@@ -12,6 +12,9 @@ export interface AutostartSummary {
   skipped: string[]
   failed: { name: string; error: string }[]
   gate: { needed: boolean; started: boolean; tunnels: string[]; error?: string }
+  // Set when there was no connectivity: nothing was started, `pending` are the flagged tunnels waiting for it.
+  offline?: boolean
+  pending?: string[]
 }
 
 export function runAutostartTunnels(): Promise<AutostartSummary> {
@@ -43,6 +46,7 @@ export function runAutostartTunnels(): Promise<AutostartSummary> {
 
 export function formatAutostartSummary(summary: AutostartSummary): string {
   const parts: string[] = []
+  if (summary.offline) parts.push(`Offline — waiting to start: ${(summary.pending ?? []).join(', ') || '(none)'}`)
   if (summary.started.length) parts.push(`Started: ${summary.started.join(', ')}`)
   if (summary.skipped.length) parts.push(`Already running: ${summary.skipped.join(', ')}`)
   if (summary.failed.length) parts.push(`Failed: ${summary.failed.map(f => f.name).join(', ')}`)
