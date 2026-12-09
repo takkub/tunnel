@@ -1,0 +1,53 @@
+# TEMPORARY (delete after the run) — measures ELECTRON_RUN_AS_NODE spawn time on
+# clean GitHub runners to tell "every machine" from "this dev machine only".
+name: spawn-timing (temporary)
+on:
+  push:
+    branches: ['wt/devops-*']
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: install stock electron 31.7.7 and 45.6.1
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/e31" "$RUNNER_TEMP/e45"
+          (cd "$RUNNER_TEMP/e31" && npm init -y >/dev/null && npm i electron@31.7.7 --no-audit --no-fund >/dev/null)
+          (cd "$RUNNER_TEMP/e45" && npm init -y >/dev/null && npm i electron@45.6.1 --no-audit --no-fund >/dev/null)
+      - name: measure
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/m.js" <<'EOF'
+          const { spawnSync } = require('child_process')
+          const path = require('path')
+          const T = process.env.RUNNER_TEMP
+          const exes = {
+            node: process.execPath,
+            e31: require(path.join(T, 'e31', 'node_modules', 'electron')),
+            e45: require(path.join(T, 'e45', 'node_modules', 'electron')),
+          }
+          const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+          const res = {}
+          for (const k of Object.keys(exes)) res[k] = []
+          for (let i = 0; i < 15; i++) for (const k of Object.keys(exes)) {
+            const t = process.hrtime.bigint()
+            const r = spawnSync(exes[k], ['-e', 'console.log(1)'], { env, timeout: 120000 })
+            res[k].push(Math.round(Number(process.hrtime.bigint() - t) / 1e6))
+            if (r.status !== 0) console.log('non-zero', k, r.status, String(r.stderr))
+          }
+          for (const k of Object.keys(res)) {
+            const s = [...res[k]].sort((a, b) => a - b)
+            console.log(k, 'ms', res[k].join(' '), '| median', s[s.length >> 1], 'max', s[s.length - 1], exes[k])
+          }
+          EOF
+          node "$RUNNER_TEMP/m.js"
