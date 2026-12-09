@@ -16,7 +16,10 @@ function copyDir(src, dest) {
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, entry.name)
     const d = path.join(dest, entry.name)
-    if (entry.isDirectory()) copyDir(s, d)
+    // Next 16 (Turbopack) leaves symlinks to packages under
+    // standalone/.next/node_modules/<pkg>-<hash>; follow them (statSync)
+    // so they land as real dirs, since copyFileSync fails on a dir symlink.
+    if (fs.statSync(s).isDirectory()) copyDir(s, d)
     else fs.copyFileSync(s, d)
   }
 }
