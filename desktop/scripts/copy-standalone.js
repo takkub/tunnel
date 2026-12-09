@@ -34,6 +34,10 @@ fs.copyFileSync(
   path.join(RES, 'nginx', 'auth-gate', 'login.html')
 )
 
+// NOTE: electron-builder >= 25 never copies a *root* node_modules dir out of an
+// extraResources source, so package.json lists resources/web-standalone/node_modules
+// as its own extraResources entry (without it the packed server.js can't
+// `require('next')` and the app never starts).
 // 3. the Next.js standalone server + static assets it can't self-locate
 const standaloneSrc = path.join(ROOT, 'web', '.next', 'standalone')
 if (!fs.existsSync(standaloneSrc)) {

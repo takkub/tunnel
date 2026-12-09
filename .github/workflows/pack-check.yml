@@ -60,6 +60,7 @@ jobs:
             RES="$PWD/$APP/Contents/Resources"
           fi
           ls -la "$EXE" "$RES/app" || exit 1
+          ls -d "$RES/app/web/node_modules/next" || echo "MISSING web/node_modules/next"
           D="$RUNNER_TEMP/smoke-data"; mkdir -p "$D"
           printf 'ADMIN_PASSWORD=ci-smoke-throwaway\n' > "$D/.env"   # throwaway, CI only
           PORT=18888; BASE="http://127.0.0.1:$PORT"

@@ -36,6 +36,10 @@
       {
         "from": "resources/web-standalone",
         "to": "app/web"
+      },
+      {
+        "from": "resources/web-standalone/node_modules",
+        "to": "app/web/node_modules"
       }
     ],
     "win": {
