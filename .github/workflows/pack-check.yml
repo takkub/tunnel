@@ -101,6 +101,25 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //IM "Tunnel Manager.exe" || true; else kill $APPPID || true; fi
           exit $fail
 
+      - name: Silent-install the NSIS installer, then uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem desktop/dist-artifacts -File | Select-Object Name, Length
+          Get-Content desktop/dist-artifacts/latest.yml
+          $setup = Get-ChildItem desktop/dist-artifacts -Filter 'tunnel-*-win-x64.exe' | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Recurse -Filter 'Tunnel Manager.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'installed exe not found under %LOCALAPPDATA%\Programs' }
+          "installed: $($exe.FullName)"
+          Get-Content (Join-Path $exe.DirectoryName 'resources/app-update.yml')
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          & $exe.FullName -p "'installed electron ' + process.versions.electron"
+          $un = Get-ChildItem $exe.DirectoryName -Filter 'Uninstall*.exe' | Select-Object -First 1
+          Start-Process $un.FullName -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 5
+          if (Test-Path $exe.FullName) { throw 'uninstall left the exe behind' } else { 'uninstalled OK' }
+
       - name: Upload smoke logs and installers
         if: always()
         uses: actions/upload-artifact@v4
