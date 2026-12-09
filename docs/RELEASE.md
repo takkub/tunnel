@@ -38,6 +38,15 @@ installer รันแบบ `/S` เงียบ ๆ แล้ว relaunch แ�
 auto-run ฝั่งนั้น (ผู้ใช้ลากแอปลง Applications เอง) จึง Gatekeeper workaround
 ด้านล่างยังใช้เหมือนเดิม
 
+**ตรวจเมื่อ auto-update Windows "ปิดแอปแล้วไม่กลับมา"** (เกิด 1.1.10→1.1.11 และ 1.1.16→1.1.17):
+อ่าน `%APPDATA%\tunnel-desktop\runtime\desktop.log` — ตั้งแต่เวอร์ชันที่มี fix จะมีบรรทัด
+`[updater] install marker written` / `relaunch guard started` / `[electron-updater] Executing: <installer> …`
+ครบทุกขั้น ถ้าติดตั้งไม่สำเร็จ แอปที่ถูก guard เปิดกลับมาจะ log `INSTALL DID NOT COMPLETE` และตั้ง
+`update-status.json` เป็น `error` (+ `lastInstallError`) ส่วนการแก้ **มีผลเฉพาะการอัปออกจากเวอร์ชันที่มี fix**
+— โค้ด install คือของเวอร์ชันที่ติดตั้งอยู่ การอัปจากรุ่นเก่าอาจเจออาการเดิม: ถ้าแอปปิดแล้วไม่กลับมา ให้รัน
+`%LOCALAPPDATA%\tunnel-desktop-updater\pending\tunnel-<ver>-win-x64.exe /S` เอง (รอ installer จบ — อาจช้าหลายนาทีบนเครื่องที่โหลดหนัก
+**อย่า kill installer กลางทาง** มันลบแอปเก่าไปแล้ว) แล้วเปิดแอปผ่าน scheduled task `TunnelManagerLaunch`
+
 ## ⚠️ TODO: Code signing / Notarization
 
 Workflow ปัจจุบัน build ได้แต่**ไม่ได้ sign** — จะได้ installer ที่ไม่มี code signature (Windows SmartScreen เตือน, macOS Gatekeeper บล็อก ต้อง right-click → Open)

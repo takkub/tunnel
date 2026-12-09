@@ -7,10 +7,12 @@
 // into update-status.json for the web UI (and the tray) to read back.
 import { spawn } from 'child_process'
 import { app, Notification, Tray } from 'electron'
-import { TUNNEL_DATA_DIR } from './server'
+import path from 'path'
+import { TUNNEL_DATA_DIR, stopServer } from './server'
 import { readUpdateRequest, writeUpdateStatus, clearUpdateRequest } from './update-status'
 import { appendLog } from './log'
-import { findPendingInstaller, buildInstallerArgs } from './updater-pending'
+import { findPendingInstaller, buildInstallerArgs, getAppCacheBase } from './updater-pending'
+import { writeInstallMarker, clearInstallMarker, consumeInstallMarker, writeGuardScript } from './install-guard'
 
 const POLL_INTERVAL_MS = 2000
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
@@ -33,6 +35,17 @@ let onDownloadedCallback: ((version: string) => void) | null = null
 // knows about — installUpdate() uses it to decide whether quitAndInstall() is even
 // worth trying before falling back to a disk-based pending installer.
 let hasDownloadedUpdate = false
+// Set by the 'update-downloaded' event: what installUpdate() is about to run.
+let downloadedVersion: string | null = null
+let downloadedFile: string | null = null
+// True once electron-updater has logged "Executing: <installer> …" — i.e. the
+// installer process was really spawned (see the logger in loadAutoUpdater).
+let installerSpawned = false
+let installInFlight = false
+// If the app is still alive this long after the installer was spawned, quit is
+// stuck (v1.1.17 boot took ~60 s and teardown minutes on the affected machine)
+// and the NSIS installer is waiting for it: stop the server and hard-exit.
+const FORCE_EXIT_AFTER_MS = 20_000
 
 function loadAutoUpdater(): import('electron-updater').AppUpdater | null {
   if (autoUpdaterRef) return autoUpdaterRef
@@ -40,6 +53,19 @@ function loadAutoUpdater(): import('electron-updater').AppUpdater | null {
     // Loaded lazily so dev/unpackaged runs never need electron-updater's
     // network calls or a configured publish feed.
     const { autoUpdater } = require('electron-updater')
+    // electron-updater logs every install step (Install: isSilent…, Executing:
+    // <installer> with args…, "install call ignored…") through this logger,
+    // which defaults to console — invisible in a packaged GUI app. Route it to
+    // desktop.log so a silent install failure is diagnosable.
+    autoUpdater.logger = {
+      info: (m: unknown) => {
+        if (String(m).startsWith('Executing:')) installerSpawned = true
+        log(`[electron-updater] ${m}`)
+      },
+      warn: (m: unknown) => log(`[electron-updater:warn] ${m}`),
+      error: (m: unknown) => log(`[electron-updater:error] ${m}`),
+      debug: (m: unknown) => log(`[electron-updater:debug] ${m}`),
+    }
     autoUpdaterRef = autoUpdater
     return autoUpdaterRef
   } catch (err) {
@@ -83,8 +109,10 @@ export function initUpdater(tray: Tray | null, onDownloaded?: (version: string) 
     setStatus({ state: 'downloading', percent: Math.round(progress.percent) })
   })
   autoUpdater.on('update-downloaded', info => {
-    log(`[updater] update-downloaded ${info.version}`)
+    log(`[updater] update-downloaded ${info.version} (${info.downloadedFile ?? 'path unknown'})`)
     hasDownloadedUpdate = true
+    downloadedVersion = info.version
+    downloadedFile = info.downloadedFile ?? null
     setStatus({ state: 'downloaded', version: info.version, percent: 100 })
     trayRef?.setToolTip(`Tunnel Manager — อัปเดต v${info.version} พร้อมติดตั้ง`)
     onDownloadedCallback?.(info.version)
@@ -167,11 +195,21 @@ export function installUpdate(): void {
     setStatus({ state: 'error', message: 'ตัวอัปเดตไม่พร้อมใช้งาน' })
     return
   }
-  log('[updater] installUpdate requested')
+  log(
+    `[updater] installUpdate requested — current v${app.getVersion()}, downloaded v${downloadedVersion ?? '?'} ` +
+      `(in-memory=${hasDownloadedUpdate}), platform=${process.platform}, pid=${process.pid}, inFlight=${installInFlight}`
+  )
+  if (installInFlight) {
+    log('[updater] an install is already in flight — ignoring duplicate request')
+    return
+  }
 
   if (hasDownloadedUpdate) {
+    installerSpawned = false
+    prepareInstall(downloadedFile)
     const onInstallError = (err: Error) => {
       log(`[updater] quitAndInstall reported an error, trying pending-installer fallback: ${err.message}`)
+      abortInstall()
       installFromPendingDisk()
     }
     autoUpdater.once('error', onInstallError)
@@ -181,6 +219,20 @@ export function installUpdate(): void {
     } catch (err) {
       autoUpdater.removeListener('error', onInstallError)
       log(`[updater] quitAndInstall threw, trying pending-installer fallback: ${(err as Error).message}`)
+      abortInstall()
+      installFromPendingDisk()
+      return
+    }
+    // quitAndInstall() spawns the installer synchronously (before it schedules
+    // app.quit()), so by now the "Executing:" log line has either happened or
+    // electron-updater silently ignored the call ("install call ignored…" is
+    // only a warn(), no 'error' event) — never leave that case unnoticed.
+    if (installerSpawned) {
+      log('[updater] installer spawned by electron-updater; app is quitting')
+      armForceExit()
+    } else if (process.platform !== 'darwin') {
+      log('[updater] quitAndInstall did not spawn an installer (see [electron-updater] lines above) — trying pending-installer fallback')
+      abortInstall()
       installFromPendingDisk()
     }
     return
@@ -189,13 +241,78 @@ export function installUpdate(): void {
   installFromPendingDisk()
 }
 
+// Everything that has to be on disk *before* the installer launches, because
+// the app is gone while it runs: the install marker (checked at next boot) and,
+// on Windows, the relaunch guard. Never throws — a failure here must not block
+// the update itself.
+function prepareInstall(installerPath: string | null): void {
+  installInFlight = true
+  try {
+    writeInstallMarker(TUNNEL_DATA_DIR, {
+      fromVersion: app.getVersion(),
+      toVersion: downloadedVersion,
+      installerPath,
+    })
+    log(`[updater] install marker written (from v${app.getVersion()} to v${downloadedVersion ?? '?'}, installer ${installerPath ?? 'unknown'})`)
+    if (process.platform === 'win32') {
+      const installerImage = installerPath ? path.basename(installerPath) : `tunnel-${downloadedVersion}-win-x64.exe`
+      const script = writeGuardScript(TUNNEL_DATA_DIR, {
+        exePath: process.execPath,
+        installerImage,
+        markerFile: path.join(TUNNEL_DATA_DIR, 'update-install-pending.json'),
+      })
+      const guard = spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true })
+      guard.unref()
+      log(`[updater] relaunch guard started (pid ${guard.pid}, ${script})`)
+    }
+  } catch (err) {
+    log(`[updater] could not prepare install safety net (continuing anyway): ${(err as Error).message}`)
+  }
+}
+
+// The install did not go ahead: drop the marker so the guard stands down.
+function abortInstall(): void {
+  installInFlight = false
+  clearInstallMarker(TUNNEL_DATA_DIR)
+}
+
+function armForceExit(): void {
+  if (process.platform !== 'win32') return
+  setTimeout(() => {
+    log(`[updater] still running ${FORCE_EXIT_AFTER_MS / 1000}s after the installer was spawned — forcing exit so it can proceed`)
+    stopServer()
+    app.exit(0)
+  }, FORCE_EXIT_AFTER_MS)
+}
+
+// Boot-time check for an install that was launched but did not take effect
+// (same version as before + marker still there). Called first thing in
+// bootstrap — consuming the marker is also what stands the relaunch guard down.
+export function reportInterruptedInstall(): void {
+  const { outcome, marker } = consumeInstallMarker(TUNNEL_DATA_DIR, app.getVersion())
+  if (outcome === 'none' || !marker) return
+  if (outcome === 'success') {
+    log(`[updater] install verified: v${marker.fromVersion} -> v${app.getVersion()}`)
+    writeUpdateStatus(TUNNEL_DATA_DIR, { lastInstallError: null })
+    return
+  }
+  const pending = findPendingInstaller(getAppCacheBase(), app.getName(), process.platform)
+  const message =
+    `ติดตั้งอัปเดต v${marker.toVersion ?? '?'} ไม่สำเร็จ — ตัวติดตั้งถูกเรียกเมื่อ ${new Date(marker.at).toISOString()} ` +
+    `แต่แอปยังเป็น v${app.getVersion()}` +
+    (pending ? ` (ไฟล์ตัวติดตั้งยังอยู่: ${pending}) — กด Check for Updates แล้วติดตั้งใหม่` : '')
+  log(`[updater] INSTALL DID NOT COMPLETE: ${message}`)
+  writeUpdateStatus(TUNNEL_DATA_DIR, { state: 'error', message, lastInstallError: message })
+  notify('Tunnel Manager — อัปเดตไม่สำเร็จ', message)
+}
+
 // Fallback used when electron-updater's own in-memory state doesn't have a
 // download to install (this process never ran the download, or its state
 // didn't survive a restart) but a previously-downloaded installer is still
 // sitting in its on-disk cache. Never quits the app unless a replacement
 // installer was actually launched.
 function installFromPendingDisk(): void {
-  const installerPath = findPendingInstaller(app.getPath('userData'), app.getName(), process.platform)
+  const installerPath = findPendingInstaller(getAppCacheBase(), app.getName(), process.platform)
   if (!installerPath) {
     log('[updater] no pending installer found on disk — giving up')
     setStatus({ state: 'error', message: 'ไม่พบไฟล์ตัวติดตั้งที่ดาวน์โหลดไว้ — กด Check for Updates อีกครั้ง' })
@@ -215,13 +332,23 @@ function installFromPendingDisk(): void {
     return
   }
 
+  prepareInstall(installerPath)
   try {
-    const child = spawn(installerPath, buildInstallerArgs(process.platform), { detached: true, stdio: 'ignore' })
+    const args = buildInstallerArgs(process.platform)
+    log(`[updater] spawning pending installer: ${installerPath} ${args.join(' ')}`)
+    const child = spawn(installerPath, args, { detached: true, stdio: 'ignore' })
+    child.on('error', err => {
+      log(`[updater] pending installer failed to start: ${err.message}`)
+      abortInstall()
+      setStatus({ state: 'error', message: `ติดตั้งอัตโนมัติไม่สำเร็จ: ${err.message}` })
+    })
     child.unref()
     log(`[updater] spawned pending installer (pid ${child.pid})`)
     app.quit()
+    armForceExit()
   } catch (err) {
     log(`[updater] failed to spawn pending installer: ${(err as Error).message}`)
+    abortInstall()
     setStatus({ state: 'error', message: `ติดตั้งอัตโนมัติไม่สำเร็จ: ${(err as Error).message}` })
   }
 }

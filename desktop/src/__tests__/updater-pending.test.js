@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {
+  getAppCacheBase,
   getUpdaterCacheDir,
   getPendingDir,
   findPendingInstaller,
@@ -18,12 +19,18 @@ function tmpUserDataDir() {
   return userData;
 }
 
-test('getUpdaterCacheDir: sibling of userData named "<appName>-updater"', () => {
-  const userData = path.join('C:', 'Users', 'x', 'AppData', 'Roaming', 'Tunnel Manager');
-  assert.equal(
-    getUpdaterCacheDir(userData, 'tunnel-desktop'),
-    path.join('C:', 'Users', 'x', 'AppData', 'Roaming', 'tunnel-desktop-updater')
-  );
+test('getUpdaterCacheDir: "<appName>-updater" under the cache base', () => {
+  const base = path.join('C:', 'Users', 'x', 'AppData', 'Local');
+  assert.equal(getUpdaterCacheDir(base, 'tunnel-desktop'), path.join(base, 'tunnel-desktop-updater'));
+});
+
+test('getAppCacheBase: matches electron-updater getAppCacheDir per platform (win = LOCALAPPDATA, NOT roaming userData)', () => {
+  const home = path.join('/', 'home', 'u');
+  assert.equal(getAppCacheBase('win32', { LOCALAPPDATA: 'C:\L' }, home), 'C:\L');
+  assert.equal(getAppCacheBase('win32', {}, home), path.join(home, 'AppData', 'Local'));
+  assert.equal(getAppCacheBase('darwin', {}, home), path.join(home, 'Library', 'Caches'));
+  assert.equal(getAppCacheBase('linux', { XDG_CACHE_HOME: '/x' }, home), '/x');
+  assert.equal(getAppCacheBase('linux', {}, home), path.join(home, '.cache'));
 });
 
 test('findPendingInstaller: returns null when the pending dir does not exist', () => {

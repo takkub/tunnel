@@ -11,6 +11,7 @@ import {
   pollUpdateRequests,
   installUpdate,
   startPeriodicChecks,
+  reportInterruptedInstall,
 } from './updater'
 import { appendLog } from './log'
 
@@ -53,6 +54,7 @@ if (!gotLock) {
 
 async function bootstrap() {
   log(`[main] bootstrap starting — app v${app.getVersion()}, packaged=${app.isPackaged}`)
+  reportInterruptedInstall()
   try {
     const { url } = await startServer()
     serverUrl = url

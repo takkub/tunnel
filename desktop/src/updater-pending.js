@@ -3,12 +3,13 @@
 // process never ran the download — it was a previous app session that did,
 // or autoUpdater's internal DownloadedUpdateHelper state didn't survive a
 // restart). electron-updater (NsisUpdater/MacUpdater/AppImageUpdater) caches
-// a completed download under <userData>/../<appName>-updater/pending/ — see
+// a completed download under <cache base>/<appName>-updater/pending/ — see
 // electron-updater's DownloadedUpdateHelper.cacheDirForPendingUpdate. Kept as
 // a plain, electron-free CJS module so it's unit-testable with node:test
 // directly (see __tests__/updater-pending.test.js).
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const INSTALLER_EXT_BY_PLATFORM = {
@@ -17,12 +18,24 @@ const INSTALLER_EXT_BY_PLATFORM = {
   linux: ['.AppImage', '.deb', '.rpm'],
 };
 
-function getUpdaterCacheDir(userDataDir, appName) {
-  return path.join(userDataDir, '..', `${appName}-updater`);
+// electron-updater (AppAdapter.getAppCacheDir) caches downloads under the
+// per-platform *cache* base, NOT next to userData: %LOCALAPPDATA% on Windows,
+// ~/Library/Caches on macOS, $XDG_CACHE_HOME or ~/.cache on Linux. This module
+// used to look in <userData>/../<appName>-updater (= %APPDATA%\... on Windows),
+// a directory that never exists, so the disk fallback always said "no pending
+// installer found" even with a perfectly good download on disk.
+function getAppCacheBase(platform = process.platform, env = process.env, home = os.homedir()) {
+  if (platform === 'win32') return env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  if (platform === 'darwin') return path.join(home, 'Library', 'Caches');
+  return env.XDG_CACHE_HOME || path.join(home, '.cache');
 }
 
-function getPendingDir(userDataDir, appName) {
-  return path.join(getUpdaterCacheDir(userDataDir, appName), 'pending');
+function getUpdaterCacheDir(baseCacheDir, appName) {
+  return path.join(baseCacheDir, `${appName}-updater`);
+}
+
+function getPendingDir(baseCacheDir, appName) {
+  return path.join(getUpdaterCacheDir(baseCacheDir, appName), 'pending');
 }
 
 // A metadata file (electron-updater has used names like update-info.json /
@@ -66,8 +79,8 @@ function newestInstallerFile(pendingDir, platform) {
 
 // Returns the absolute path to a pending installer for `platform`, or null
 // if none is found.
-function findPendingInstaller(userDataDir, appName, platform = process.platform) {
-  const pendingDir = getPendingDir(userDataDir, appName);
+function findPendingInstaller(baseCacheDir, appName, platform = process.platform) {
+  const pendingDir = getPendingDir(baseCacheDir, appName);
   return readMetadataPath(pendingDir) || newestInstallerFile(pendingDir, platform);
 }
 
@@ -80,6 +93,7 @@ function buildInstallerArgs(platform = process.platform) {
 }
 
 module.exports = {
+  getAppCacheBase,
   getUpdaterCacheDir,
   getPendingDir,
   findPendingInstaller,
