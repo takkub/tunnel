@@ -27,6 +27,17 @@ function writeJson(file, data) {
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
 }
 
+// Keep the lockfile's own version fields in step with package.json so
+// `npm ci` / `npm install` never leave a version-only diff behind.
+function bumpLockfile(file, version) {
+  if (!fs.existsSync(file)) return false;
+  const lock = readJson(file);
+  lock.version = version;
+  if (lock.packages && lock.packages['']) lock.packages[''].version = version;
+  writeJson(file, lock);
+  return true;
+}
+
 function bumpVersion(version, type) {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
   if (!match) {
@@ -68,12 +79,17 @@ function main() {
   rootPkg.version = nextVersion;
   writeJson(ROOT_PKG_PATH, rootPkg);
   const filesToAdd = [ROOT_PKG_PATH];
+  if (bumpLockfile(path.join(ROOT, 'package-lock.json'), nextVersion)) {
+    filesToAdd.push(path.join(ROOT, 'package-lock.json'));
+  }
 
   if (fs.existsSync(DESKTOP_PKG_PATH)) {
     const desktopPkg = readJson(DESKTOP_PKG_PATH);
     desktopPkg.version = nextVersion;
     writeJson(DESKTOP_PKG_PATH, desktopPkg);
     filesToAdd.push(DESKTOP_PKG_PATH);
+    const desktopLock = path.join(ROOT, 'desktop', 'package-lock.json');
+    if (bumpLockfile(desktopLock, nextVersion)) filesToAdd.push(desktopLock);
   }
 
   run(`git add ${filesToAdd.map((f) => `"${f}"`).join(' ')}`);
