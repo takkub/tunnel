@@ -92,6 +92,19 @@ jobs:
           c=$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" "$BASE/api/setup-status"); [ "$c" = "200" ] && ok "authed /api/setup-status 200" || bad "authed /api/setup-status got $c"
           c=$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" "$BASE/api/settings"); [ "$c" = "200" ] && ok "authed /api/settings 200" || bad "authed /api/settings got $c"
 
+          echo "--- Next 16 / logout CSRF / dynamic-param route"
+          nv=$(ELECTRON_RUN_AS_NODE=1 "$EXE" -p "require(process.argv[1]).version" "$RES/app/web/node_modules/next/package.json" 2>&1 | tail -1)
+          [ "$nv" = "16.4.6" ] && ok "packed next = $nv" || bad "packed next = '$nv' (want 16.4.6)"
+          echo "log mentions of Next version:"; grep -hEi 'next\.?js? ?v?1[0-9]\.[0-9]+' "$D/runtime/desktop.log" "$RUNNER_TEMP/app.out" | head -3
+          grep -hqE '16\.4\.6' "$D/runtime/desktop.log" "$RUNNER_TEMP/app.out" && ok "server log shows Next 16.4.6" || echo "INFO: server log does not print the Next version"
+          c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/settings/domains"); [ "$c" = "401" ] && ok "unauth /api/settings/domains 401" || bad "unauth /api/settings/domains got $c"
+          hdr=$(curl -s -i -X POST -H "Origin: $BASE" -H "Cookie: $cookie" "$BASE/api/auth/logout" | tr -d '\r')
+          echo "$hdr" | head -1 | grep -q ' 200' && ok "logout same-origin 200" || bad "logout same-origin: $(echo "$hdr" | head -1)"
+          echo "$hdr" | grep -i '^set-cookie: tunnel_session=' | grep -Eqi 'max-age=0|expires=' && ok "logout cleared cookie" || bad "logout did not clear cookie"
+          c=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Origin: https://evil.example.com" "$BASE/api/auth/logout"); [ "$c" = "403" ] && ok "logout cross-origin 403" || bad "logout cross-origin got $c"
+          c=$(curl -s -o "$RUNNER_TEMP/dyn.out" -w '%{http_code}' -H "Cookie: $cookie" "$BASE/api/tunnels/ci-no-such-tunnel/status"); head -c 300 "$RUNNER_TEMP/dyn.out"; echo
+          [ "$c" -lt 500 ] && ok "dynamic-param /api/tunnels/<fake>/status = $c (not 5xx)" || bad "dynamic-param route got $c"
+
           echo "--- desktop.log"
           cat "$D/runtime/desktop.log" || bad "no desktop.log"
           grep -q 'server started at' "$D/runtime/desktop.log" && ok "log: server started" || bad "log: no 'server started'"
