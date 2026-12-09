@@ -1,0 +1,113 @@
+# TEMPORARY - proof for the iron-rules A1 Electron/Node upgrade; delete before merging to main.
+# Builds the real installer exactly like release.yml but with --publish never (no GitHub release,
+# no tag needed), then launches the PACKED app on the runner with a throwaway user-data-dir and
+# checks the server child, login gate, and ELECTRON_RUN_AS_NODE script spawning.
+name: Pack check (temporary)
+
+on:
+  push:
+    branches: ["wt/devops-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - run: npm ci
+      - run: npm ci --prefix desktop
+
+      - name: Build installer (no publish)
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run dist -- --publish never
+
+      - name: Verify mac signature
+        if: runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          status=0
+          for app in $(find dist-artifacts -maxdepth 2 -name "*.app" -type d | tr ' ' '#'); do
+            app="${app//#/ }"; echo "Verifying: $app"
+            codesign --verify --deep --strict --verbose=2 "$app" || status=1
+          done
+          exit $status
+
+      - name: Smoke-run the packed app
+        shell: bash
+        working-directory: desktop
+        run: |
+          set -u
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            EXE="$PWD/dist-artifacts/win-unpacked/Tunnel Manager.exe"
+            RES="$PWD/dist-artifacts/win-unpacked/resources"
+          else
+            APP=$(find dist-artifacts -maxdepth 2 -name "*.app" -type d | head -1)
+            EXE="$PWD/$APP/Contents/MacOS/Tunnel Manager"
+            RES="$PWD/$APP/Contents/Resources"
+          fi
+          ls -la "$EXE" "$RES/app" || exit 1
+          D="$RUNNER_TEMP/smoke-data"; mkdir -p "$D"
+          printf 'ADMIN_PASSWORD=ci-smoke-throwaway\n' > "$D/.env"   # throwaway, CI only
+          PORT=18888; BASE="http://127.0.0.1:$PORT"
+          fail=0; ok() { echo "PASS: $*"; }; bad() { echo "FAIL: $*"; fail=1; }
+
+          echo "--- ELECTRON_RUN_AS_NODE basics"
+          ELECTRON_RUN_AS_NODE=1 "$EXE" -p "'node '+process.version+' electron '+process.versions.electron" || bad "run-as-node -p"
+
+          echo "--- run a packed script via ELECTRON_RUN_AS_NODE (same spawn as autostart.ts)"
+          out=$(ELECTRON_RUN_AS_NODE=1 CI=1 TUNNEL_ROOT="$RES/app" TUNNEL_DATA_DIR="$D" "$EXE" "$RES/app/scripts/autostart.js" --json 2>&1); rc=$?
+          echo "$out" | tail -5; echo "$out" | grep -q '"started"' && [ $rc -eq 0 ] && ok "autostart.js --json" || bad "autostart.js rc=$rc"
+
+          echo "--- launch app"
+          TUNNEL_WEB_PORT=$PORT "$EXE" --user-data-dir="$D" > "$RUNNER_TEMP/app.out" 2>&1 &
+          APPPID=$!
+          code=000
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/login" || true)
+            [ "$code" = "200" ] && break; sleep 2
+          done
+          [ "$code" = "200" ] && ok "GET /login 200" || bad "GET /login got $code"
+
+          c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/status"); [ "$c" = "401" ] && ok "unauth /api/status 401 (gate sees ADMIN_PASSWORD from .env)" || bad "unauth /api/status got $c"
+          c=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/settings"); { [ "$c" = "307" ] || [ "$c" = "302" ]; } && ok "unauth /settings redirects ($c)" || bad "unauth /settings got $c"
+          c=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"password":"wrong"}' "$BASE/api/auth/login"); [ "$c" = "401" ] && ok "wrong password 401" || bad "wrong password got $c"
+          cookie=$(curl -s -i -X POST -H 'content-type: application/json' -d '{"password":"ci-smoke-throwaway"}' "$BASE/api/auth/login" | tr -d '\r' | grep -i '^set-cookie: tunnel_session=' | sed 's/^[Ss]et-[Cc]ookie: //; s/;.*//')
+          [ -n "$cookie" ] && ok "login issued session cookie" || bad "no session cookie"
+          c=$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" "$BASE/api/setup-status"); [ "$c" = "200" ] && ok "authed /api/setup-status 200" || bad "authed /api/setup-status got $c"
+          c=$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" "$BASE/api/settings"); [ "$c" = "200" ] && ok "authed /api/settings 200" || bad "authed /api/settings got $c"
+
+          echo "--- desktop.log"
+          cat "$D/runtime/desktop.log" || bad "no desktop.log"
+          grep -q 'server started at' "$D/runtime/desktop.log" && ok "log: server started" || bad "log: no 'server started'"
+          grep -Eqi 'failed to start|exited with code|uncaught|TypeError' "$D/runtime/desktop.log" && bad "log has error lines" || ok "log: no error lines"
+          echo "--- app stdout/stderr"; cat "$RUNNER_TEMP/app.out" | tail -20
+
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //IM "Tunnel Manager.exe" || true; else kill $APPPID || true; fi
+          exit $fail
+
+      - name: Upload smoke logs and installers
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/smoke-data/runtime/*.log
+            ${{ runner.temp }}/app.out
+            desktop/dist-artifacts/*.exe
+            desktop/dist-artifacts/*.dmg
+            desktop/dist-artifacts/latest*.yml
+          if-no-files-found: warn
+          retention-days: 3
