@@ -20,18 +20,17 @@ jobs:
         with:
           node-version: 20
 
-      # No package-lock.json is committed yet (see docs/RELEASE.md), so we
-      # install rather than `npm ci`. Once lockfiles land, switch these to
-      # `npm ci` for reproducible, cached installs.
+      # Lockfiles are committed: `npm ci` installs exactly what they pin and
+      # fails on drift (security iron rule A4).
       - name: Install root dependencies
-        run: npm install
+        run: npm ci
 
       - name: Install web dependencies
-        run: npm install --prefix web
+        run: npm ci --prefix web
 
       - name: Install desktop dependencies
         if: hashFiles('desktop/package.json') != ''
-        run: npm install --prefix desktop
+        run: npm ci --prefix desktop
 
       - name: Verify
         run: npm run verify

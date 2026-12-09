@@ -23,10 +23,10 @@ jobs:
           node-version: 20
 
       - name: Install root dependencies
-        run: npm install
+        run: npm ci
 
       - name: Install desktop dependencies
-        run: npm install --prefix desktop
+        run: npm ci --prefix desktop
 
       # electron-builder treats an unset-but-referenced secret as an empty
       # string, and on Windows an empty CSC_LINK is parsed as a literal path

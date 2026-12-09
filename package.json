@@ -45,7 +45,7 @@
     "delete:quick": "node scripts/quick-delete-tunnel.js",
     "desktop:dev": "npm --prefix desktop run dev",
     "desktop:dist": "npm --prefix desktop run dist",
-    "prepack": "npm --prefix web install && npm --prefix web run build"
+    "prepack": "npm --prefix web ci && npm --prefix web run build"
   },
   "dependencies": {
     "dotenv": "^17.2.3"

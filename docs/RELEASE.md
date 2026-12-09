@@ -109,6 +109,10 @@ sign หลุด/พังใน build ไหน workflow จะ fail ให้
 แปะลิงก์คำแนะนำนี้ไว้ จนกว่าจะมี code signing/notarization จริง (ดู checklist
 ด้านบน) — ไม่งั้นผู้ใช้ที่ไม่รู้จะคิดว่าไฟล์เสียแล้วเลิกใช้
 
-## หมายเหตุ: ยังไม่มี `package-lock.json`
+## Lockfile (`package-lock.json`)
 
-repo นี้ยังไม่ commit lockfile ไว้ (root/`web`/`desktop`) — CI/release เลยใช้ `npm install` แทน `npm ci` ไปก่อน เมื่อ commit lockfile แล้วควรเปลี่ยนทั้งสอง workflow กลับไปใช้ `npm ci` เพื่อ install ที่ reproducible และเร็วขึ้น (cache ได้ด้วย `actions/setup-node`'s `cache: npm`)
+commit lockfile ของ root, `web` และ `desktop` แล้ว — CI (`ci.yml`) และ release (`release.yml`) ติดตั้งด้วย `npm ci` เท่านั้น (ล็อกรุ่นตาม lockfile, fail ถ้า package.json กับ lockfile ไม่ตรงกัน) ห้ามใช้ `npm install` ใน pipeline
+
+- เพิ่ม/อัป dependency: รัน `npm install <pkg>` ในโฟลเดอร์นั้น แล้ว commit `package.json` + `package-lock.json` คู่กัน ตรวจ diff ของ lockfile ว่าอธิบายได้ทุกบล็อก ไม่มี bump ที่ไม่เกี่ยว และเช็กชื่อ package ใหม่ทุกตัว
+- ต้อง generate ด้วย npm ที่ให้ lockfileVersion 3 (npm ≥ 9) — optional dependency ของทุก platform (win32/darwin) อยู่ใน lockfile อยู่แล้ว จึง `npm ci` ผ่านทั้ง Windows และ macOS
+- `scripts/release.js` bump เฉพาะ `version` ใน `package.json` (root/desktop) ไม่แตะ lockfile — ฟิลด์ `version` บนสุดของ lockfile จึงล้าหลังได้ ไม่กระทบ `npm ci`
