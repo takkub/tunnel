@@ -1,5 +1,6 @@
 const { execSync } = require('child_process');
 const path = require('path');
+const IMAGES = require('./images');
 const os = require('os');
 const fs = require('fs');
 const ui = require('./ui-helper');
@@ -69,7 +70,7 @@ async function loginWithDocker() {
     console.log('');
   }
 
-  const dockerCmd = `docker run --rm -it -v "${cloudflaredDir}:/root/.cloudflared" cloudflare/cloudflared:latest tunnel login`;
+  const dockerCmd = `docker run --rm -it -v "${cloudflaredDir}:/root/.cloudflared" ${IMAGES.CLOUDFLARED} tunnel login`;
 
   ui.section('Running Docker Command');
   ui.command(dockerCmd);

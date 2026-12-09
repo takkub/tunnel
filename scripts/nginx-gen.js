@@ -1,6 +1,7 @@
 'use strict'
 const fs = require('fs')
 const path = require('path')
+const IMAGES = require('./images')
 
 const ROOT = path.resolve(__dirname, '..')
 const CONFIG_PATH = path.join(ROOT, 'nginx-sites.config.json')
@@ -65,7 +66,7 @@ function serverBlock(site) {
 
 const DOCKER_COMPOSE = `services:
   nginx-reverse-proxy:
-    image: nginx:alpine
+    image: ${IMAGES.NGINX}
     container_name: nginx-reverse-proxy
     restart: unless-stopped
     ports:

@@ -1,4 +1,5 @@
 const { execSync } = require('child_process');
+const IMAGES = require('./images');
 const ui = require('./ui-helper');
 const { TUNNELS_DIR } = require('./runtime');
 const { findCloudflared } = require('./cloudflared-bin');
@@ -8,7 +9,7 @@ function getCloudflaredCommand() {
   const bin = findCloudflared();
   if (bin) return `"${bin}"`;
   // ใช้ Docker แทน
-  return `docker run --rm -v "${TUNNELS_DIR.replace(/\\/g, '/')}:/etc/cloudflared" cloudflare/cloudflared:latest`;
+  return `docker run --rm -v "${TUNNELS_DIR.replace(/\\/g, '/')}:/etc/cloudflared" ${IMAGES.CLOUDFLARED}`;
 }
 
 ui.header('Cloudflare Tunnels', 'Status Dashboard');

@@ -2,6 +2,7 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const IMAGES = require('./images');
 const ui = require('./ui-helper');
 const readline = require('readline');
 const { TUNNELS_DIR, getEffectiveMode, generateLaunchers, nativeStart, getRuntimeDir } = require('./runtime');
@@ -40,7 +41,7 @@ function question(query) {
 async function resolveCloudflaredCommand(mode) {
   if (mode === 'docker') {
     const cloudflaredDir = path.join(os.homedir(), '.cloudflared');
-    return `docker run --rm -v "${TUNNELS_DIR.replace(/\\/g, '/')}:/etc/cloudflared" -v "${cloudflaredDir.replace(/\\/g, '/')}:/root/.cloudflared" cloudflare/cloudflared:latest`;
+    return `docker run --rm -v "${TUNNELS_DIR.replace(/\\/g, '/')}:/etc/cloudflared" -v "${cloudflaredDir.replace(/\\/g, '/')}:/root/.cloudflared" ${IMAGES.CLOUDFLARED}`;
   }
   let bin = findCloudflared();
   if (!bin) {
@@ -294,7 +295,7 @@ ingress:
 
 services:
   cloudflared-${folderName}:
-    image: cloudflare/cloudflared:latest
+    image: ${IMAGES.CLOUDFLARED}
     container_name: cloudflared-tunnel-${folderName}
     restart: unless-stopped
     command: tunnel --config /etc/cloudflared/config.yml run

@@ -6,6 +6,7 @@
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const IMAGES = require('./images');
 const {
   ROOT,
   TUNNELS_DIR: RUNTIME_TUNNELS_DIR,
@@ -241,7 +242,7 @@ function writeComposeFile() {
   fs.mkdirSync(NGINX_AUTH_GATE_DIR, { recursive: true });
   const compose = `services:
   ${GATE_CONTAINER}:
-    image: nginx:alpine
+    image: ${IMAGES.NGINX}
     container_name: ${GATE_CONTAINER}
     restart: unless-stopped
     ports:
@@ -252,7 +253,7 @@ function writeComposeFile() {
       - "host.docker.internal:host-gateway"
 
   ${GATE_SERVER_CONTAINER}:
-    image: node:alpine
+    image: ${IMAGES.NODE}
     container_name: ${GATE_SERVER_CONTAINER}
     restart: unless-stopped
     command: node /app/scripts/auth-gate-server.js
@@ -300,7 +301,7 @@ function ensureGateRunningInContainer() {
     ` -p ${port}:80` +
     ` -v "${hostDir}/conf.d:/etc/nginx/conf.d:ro"` +
     ` --add-host host.docker.internal:host-gateway` +
-    ` nginx:alpine`,
+    ` ${IMAGES.NGINX}`,
     { encoding: 'utf8', stdio: 'pipe' }
   );
 
@@ -319,7 +320,7 @@ function ensureGateRunningInContainer() {
     ` -v "${hostNginxDir}:/app/nginx:ro"` +
     ` -v "${hostRuntimeDir}:/app/runtime/auth-gate"` +
     ` -w /app` +
-    ` node:alpine` +
+    ` ${IMAGES.NODE}` +
     ` node /app/scripts/auth-gate-server.js`,
     { encoding: 'utf8', stdio: 'pipe' }
   );

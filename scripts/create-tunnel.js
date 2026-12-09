@@ -2,6 +2,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const IMAGES = require('./images');
 const { TUNNELS_DIR, getEffectiveMode, generateLaunchers } = require('./runtime');
 const { findCloudflared } = require('./cloudflared-bin');
 const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
@@ -124,7 +125,7 @@ ingress:
     fs.writeFileSync(path.join(configDir, 'docker-compose.yml'), `version: '3.8'
 services:
   cloudflared-${tunnelName}:
-    image: cloudflare/cloudflared:latest
+    image: ${IMAGES.CLOUDFLARED}
     container_name: cloudflared-tunnel-${tunnelName}
     restart: unless-stopped
     user: "0:0"

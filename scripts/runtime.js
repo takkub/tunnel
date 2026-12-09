@@ -2,6 +2,7 @@
 const { execSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const IMAGES = require('./images');
 // Namespace import (not destructured) so tests can mock getCloudflaredPath at call time.
 const cloudflaredBin = require('./cloudflared-bin');
 
@@ -149,7 +150,7 @@ function dockerStart(name) {
       ` --label com.docker.compose.container-number=1` +
       ` -v "${hostTunnelDir}:/etc/cloudflared"` +
       ` --add-host host.docker.internal:host-gateway` +
-      ` cloudflare/cloudflared:latest` +
+      ` ${IMAGES.CLOUDFLARED}` +
       ` tunnel --config /etc/cloudflared/config.yml run`,
       { encoding: 'utf8', stdio: 'pipe' }
     );
