@@ -9,7 +9,7 @@ import R2UsageCard from '@/components/R2UsageCard'
 import Masonry from '@/components/Masonry'
 
 type RuntimeMode = 'auto' | 'docker' | 'native'
-interface DomainEntry { domain: string; zoneId: string; apiTokenSet?: boolean; apiTokenMasked?: string | null }
+interface DomainEntry { domain: string; zoneId: string; apiTokenSet?: boolean; apiTokenMasked?: string | null; invalid?: boolean; invalidReason?: string | null }
 
 type UpdateState = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
 interface UpdateStatus {
@@ -630,6 +630,14 @@ export default function SettingsPage() {
                   <div className="min-w-0">
                     <p className="text-sm text-zinc-100 font-mono truncate">{d.domain}</p>
                     <p className="text-xs text-zinc-500 font-mono truncate">{d.zoneId}</p>
+                    {d.invalid && (
+                      <div className="mt-1.5 space-y-1">
+                        <span className="inline-flex px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs font-medium text-amber-300">รูปแบบไม่ถูกต้อง</span>
+                        <p className="text-xs text-amber-300">
+                          {d.invalidReason}{!d.invalidReason?.includes('ลบ') && ' — ลบ domain นี้แล้วเพิ่มใหม่'}
+                        </p>
+                      </div>
+                    )}
                   </div>
                   <button
                     onClick={() => handleDeleteDomain(d.domain)}

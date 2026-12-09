@@ -35,7 +35,9 @@ function getCloudflareToken(): string | null {
 
 function getZoneId(): string | null {
   // trimmed: a Zone ID with stray whitespace must not read back as malformed
-  return (readRaw().cloudflare?.zoneId || getEnvValue(TUNNEL_DATA_DIR, 'ZONE_ID') || '').trim() || null
+  const v: unknown = readRaw().cloudflare?.zoneId || getEnvValue(TUNNEL_DATA_DIR, 'ZONE_ID')
+  // non-string (hand-edited settings.json) reads as unset instead of throwing
+  return (typeof v === 'string' && v.trim()) || null
 }
 
 function getZoneName(): string | null {
