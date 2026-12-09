@@ -1,5 +1,6 @@
 const { execSync } = require('child_process');
 const ui = require('./ui-helper');
+const { findTunnelInList } = require('./tunnel-match');
 
 // ตรวจสอบว่ามี argument
 const tunnelName = process.argv[2];
@@ -30,15 +31,10 @@ let tunnelId = null;
 
 try {
   const list = execSync('cloudflared tunnel list', { encoding: 'utf8' });
-  const lines = list.split('\n');
-
-  for (const line of lines) {
-    const match = line.match(/([a-f0-9-]{36})\s+(\S+)/i);
-    if (match && match[2].includes(tunnelName)) {
-      tunnelId = match[1];
-      ui.subStep(`Found: ${ui.c.cyan}${match[2]}${ui.c.reset} (${tunnelId})`, 'success');
-      break;
-    }
+  const found = findTunnelInList(list, tunnelName); // exact name — "huy" must not pick "huy-novaonehub"
+  if (found) {
+    tunnelId = found.id;
+    ui.subStep(`Found: ${ui.c.cyan}${found.name}${ui.c.reset} (${tunnelId})`, 'success');
   }
 
   if (!tunnelId) {

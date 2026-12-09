@@ -56,23 +56,15 @@ try {
       const parts = line.trim().split(/\s+/);
       if (parts.length >= 3) {
         const [id, name, created] = parts;
-        const highlight = name && name.includes(tunnelName) ? ui.c.brightCyan : ui.c.dim;
+        const highlight = name === tunnelName ? ui.c.brightCyan : ui.c.dim;
         console.log(`  ${ui.c.dim}${(id || '').padEnd(38)}${ui.c.reset}${highlight}${(name || '').padEnd(20)}${ui.c.reset}${ui.c.dim}${created || ''}${ui.c.reset}`);
       }
     });
   }
 
   // หา tunnel ID
-  let tunnelId = null;
-  for (const line of lines) {
-    if (line.includes(tunnelName)) {
-      const match = line.match(/([a-f0-9-]{36})/);
-      if (match) {
-        tunnelId = match[1];
-        break;
-      }
-    }
-  }
+  const foundTunnel = require('./tunnel-match').findTunnelInList(list, tunnelName); // exact name
+  const tunnelId = foundTunnel ? foundTunnel.id : null;
 
   if (tunnelId) {
     console.log('');

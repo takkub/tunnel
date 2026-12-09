@@ -82,7 +82,9 @@ export default function ExposeOnlineForm({
       if (!createRes.ok) throw new Error(createData.error || 'สร้าง tunnel ไม่สำเร็จ')
 
       setStep('starting')
-      const startRes = await fetch(`/api/tunnels/${name}/start`, { method: 'POST' })
+      // `name` in the answer is the real id (may differ from what we sent) — use it for every follow-up call
+      const id = createData.name ?? name
+      const startRes = await fetch(`/api/tunnels/${id}/start`, { method: 'POST' })
       const startData = await startRes.json()
       if (!startRes.ok) throw new Error(startData.error || 'เริ่ม tunnel ไม่สำเร็จ')
 

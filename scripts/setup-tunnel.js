@@ -9,7 +9,8 @@ const { TUNNELS_DIR, getEffectiveMode, generateLaunchers, nativeStart, getRuntim
 const { findCloudflared, ensureCloudflared } = require('./cloudflared-bin');
 const { routeDns } = require('./dns-route-core');
 const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
-const { checkCreate } = require('./tunnel-guard');
+const { planCreate, acquireCreateLock } = require('./tunnel-guard');
+const { readMeta, writeMeta } = require('./tunnel-meta');
 let createdViaApi = null; // set while an API-created tunnel has no local config yet (see main().catch)
 
 if (process.env.CI === '1' || !process.stdin.isTTY) {
@@ -108,24 +109,24 @@ async function main() {
   // Step 3: Local Service
   const localPort = await question('Enter local port (default: 3000): ') || '3000';
 
-  // Auto-set folder name based on tunnel name
-  const folderName = tunnelName;
-
-  console.log('');
-  ui.info(`Folder name: ${ui.c.cyan}${folderName}${ui.c.reset}`);
-
   // Refuse before any Cloudflare call / file write: setting up over an existing
-  // tunnel overwrites its config.yml and repoints its DNS.
-  const guard = checkCreate(tunnelName, domain, TUNNELS_DIR);
+  // tunnel overwrites its config.yml and repoints its DNS. A name already used on
+  // ANOTHER domain is allowed: the folder / Cloudflare name (id) then gets a domain suffix.
+  const guard = planCreate(tunnelName, domain, TUNNELS_DIR);
   if (!guard.ok) {
     ui.error(guard.message);
     rl.close();
     process.exit(1);
   }
+  const folderName = guard.id; // = tunnelName unless that name is taken on another domain
+
+  console.log('');
+  ui.info(`Folder name: ${ui.c.cyan}${folderName}${ui.c.reset}`);
 
   // Summary
   ui.summaryBox('Configuration Summary', [
     ['Tunnel Name', tunnelName],
+    ...(folderName !== tunnelName ? [['Tunnel ID (folder)', folderName]] : []),
     ['Domain', domain],
     ['Local Port', localPort],
     ['Config Folder', `tunnels/${folderName}`],
@@ -140,6 +141,22 @@ async function main() {
     return;
   }
 
+  // planCreate is check-then-act → hold the lock until the folder is written (released on exit).
+  let releaseLock;
+  try {
+    releaseLock = await acquireCreateLock(TUNNELS_DIR);
+  } catch (e) {
+    ui.error(e.message);
+    rl.close();
+    process.exit(1);
+  }
+  const recheck = planCreate(tunnelName, domain, TUNNELS_DIR);
+  if (!recheck.ok || recheck.id !== folderName) {
+    ui.error(recheck.ok ? `Another tunnel was created meanwhile — the name would now be "${recheck.id}". Run setup again.` : recheck.message);
+    rl.close();
+    process.exit(1);
+  }
+
   // Create tunnel
   ui.step(1, 7, `${ui.icons.cloud} Creating Cloudflare Tunnel...`);
   const cmd = await resolveCloudflaredCommand(mode);
@@ -147,7 +164,7 @@ async function main() {
   // cert.pem's: create the tunnel there via the API (writes its credentials
   // file). Otherwise use the cloudflared CLI as before.
   // Credentials file mode: native 0600 (holds TunnelSecret), docker 0644 (container user 0:0 reads the bind mount).
-  const apiCreate = await createTunnelForHostname(tunnelName, domain, path.join(TUNNELS_DIR, folderName), { credMode: mode === 'docker' ? 0o644 : 0o600 });
+  const apiCreate = await createTunnelForHostname(folderName, domain, path.join(TUNNELS_DIR, folderName), { credMode: mode === 'docker' ? 0o644 : 0o600 });
   if (!apiCreate.ok) {
     ui.error(`Failed to create tunnel: ${apiCreate.error}`);
     rl.close();
@@ -157,8 +174,8 @@ async function main() {
   // so the tunnel isn't orphaned in the domain's Cloudflare account.
   if (apiCreate.via === 'api') createdViaApi = apiCreate;
   const createOutput = apiCreate.via === 'api'
-    ? `Created tunnel ${tunnelName} with id ${apiCreate.tunnelId}`
-    : exec(`${cmd} tunnel create ${tunnelName}`, 'Create tunnel', true);
+    ? `Created tunnel ${folderName} with id ${apiCreate.tunnelId}`
+    : exec(`${cmd} tunnel create ${folderName}`, 'Create tunnel', true);
   if (!createOutput) {
     ui.error('Failed to create tunnel');
     rl.close();
@@ -272,16 +289,22 @@ ingress:
 `;
   fs.writeFileSync(path.join(configDir, 'config.yml'), configContent);
   ui.subStep('Created: config.yml', 'success');
+  // displayName only when it differs from the id (legacy tunnels have none = id).
+  const meta = readMeta(folderName);
+  if (folderName !== tunnelName) meta.displayName = tunnelName;
+  else delete meta.displayName;
+  writeMeta(folderName, meta);
   console.log(`   ${ui.c.dim}Runtime mode: ${mode}${ui.c.reset}`);
 
   createdViaApi = null; // local files are in place — from here on the tunnel is kept even if a later step fails
+  releaseLock();
 
   // Setup DNS — routes via the Cloudflare API into the zone that actually
   // owns `domain` (Settings › Domains) when a token is configured; falls
   // back to `cloudflared tunnel route dns` (zone tied to cert.pem) otherwise.
   ui.step(6, 7, `${ui.icons.dns} Setting up DNS...`);
   console.log(`   ${ui.c.dim}Domain: ${domain}${ui.c.reset}`);
-  const dnsResult = await routeDns(tunnelName, domain, {
+  const dnsResult = await routeDns(folderName, domain, {
     tunnelsDir: TUNNELS_DIR,
     tunnelId,
     runCloudflaredRouteDns: () => execSync(`${cmd} tunnel route dns ${tunnelId} ${domain}`, { stdio: 'pipe', encoding: 'utf8' })
@@ -323,6 +346,7 @@ services:
     ui.complete('Setup Complete!');
     ui.summaryBox('Tunnel Information', [
       ['Name', tunnelName],
+      ...(folderName !== tunnelName ? [['Tunnel ID (folder)', folderName]] : []),
       ['ID', tunnelId],
       ['Domain', domain],
       ['Type', 'Docker Container']
@@ -380,6 +404,7 @@ services:
     ui.complete('Setup Complete!');
     ui.summaryBox('Tunnel Information', [
       ['Name', tunnelName],
+      ...(folderName !== tunnelName ? [['Tunnel ID (folder)', folderName]] : []),
       ['ID', tunnelId],
       ['Domain', domain],
       ['Type', 'Native']

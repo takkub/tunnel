@@ -2,11 +2,12 @@
 import { useEffect, useRef, useState } from 'react'
 
 interface Props {
-  tunnelName: string
+  tunnelName: string // id, for API calls
+  displayName?: string // shown to the user; defaults to the id
   onClose: () => void
 }
 
-export default function TunnelLogModal({ tunnelName, onClose }: Props) {
+export default function TunnelLogModal({ tunnelName, displayName, onClose }: Props) {
   const [lines, setLines] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -71,7 +72,7 @@ export default function TunnelLogModal({ tunnelName, onClose }: Props) {
         <div className="mx-auto mb-4 w-10 h-1 rounded-full bg-zinc-700 md:hidden" />
 
         <div className="flex items-center justify-between mb-3 gap-2">
-          <h2 className="text-lg font-semibold text-zinc-100 truncate">Log — {tunnelName}</h2>
+          <h2 className="text-lg font-semibold text-zinc-100 truncate">Log — {displayName || tunnelName}</h2>
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <button
               type="button"

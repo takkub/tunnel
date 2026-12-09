@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const ui = require('./ui-helper');
 const { ROOT, TUNNELS_DIR } = require('./runtime');
+const tunnelMatch = require('./tunnel-match');
 
 function exec(command, silent = false) {
   try {
@@ -83,9 +84,10 @@ async function main() {
   }
 
   // ตรวจสอบและหยุด containers ที่ค้างอยู่
-  const psResult = exec(`docker ps -a --filter name=cloudflared-tunnel-${tunnelName} --format "{{.ID}}"`, true);
-  if (psResult.success && psResult.output && psResult.output.trim()) {
-    const containerIds = psResult.output.trim().split('\n');
+  // exact container name only — `--filter name=` is a substring match (huy → huy-novaonehub)
+  const psResult = exec('docker ps -a --format "{{.ID}} {{.Names}}"', true);
+  const containerIds = psResult.success ? tunnelMatch.exactContainerIds(psResult.output, tunnelName) : [];
+  if (containerIds.length) {
     for (const id of containerIds) {
       exec(`docker stop ${id}`, true);
       exec(`docker rm ${id}`, true);
@@ -99,14 +101,10 @@ async function main() {
 
   const listResult = exec(`${cmd} tunnel list`, true);
   if (listResult.success) {
-    const lines = listResult.output.split('\n');
-    for (const line of lines) {
-      const match = line.match(/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\s+(\S+)/i);
-      if (match && match[2] === tunnelName) {
-        tunnelId = match[1];
-        ui.subStep(`Found tunnel ID: ${ui.c.cyan}${tunnelId}${ui.c.reset}`, 'success');
-        break;
-      }
+    const found = tunnelMatch.findTunnelInList(listResult.output, tunnelName);
+    if (found) {
+      tunnelId = found.id;
+      ui.subStep(`Found tunnel ID: ${ui.c.cyan}${tunnelId}${ui.c.reset}`, 'success');
     }
   }
 
@@ -132,20 +130,14 @@ async function main() {
   ui.step(3, 5, `${ui.icons.globe} Deleting all DNS routes...`);
   const routeResult = exec(`${cmd} tunnel route dns list`, true);
   if (routeResult.success) {
-    const lines = routeResult.output.split('\n');
     let deletedCount = 0;
 
-    for (const line of lines) {
-      if (line.includes(tunnelId) || line.includes(tunnelName)) {
-        const match = line.match(/([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
-        if (match) {
-          const domain = match[1];
-          const delResult = exec(`${cmd} tunnel route dns delete ${tunnelId} ${domain}`, true);
-          if (delResult.success) {
-            ui.subStep(`Deleted: ${domain}`, 'success');
-            deletedCount++;
-          }
-        }
+    // only routes carrying THIS tunnel's uuid or a hostname from its own config.yml (tunnelId may be the name fallback → ignored unless a uuid)
+    for (const domain of tunnelMatch.routeHostnamesFor(routeResult.output, tunnelId, tunnelMatch.configHostnames(TUNNELS_DIR, tunnelName))) {
+      const delResult = exec(`${cmd} tunnel route dns delete ${tunnelId} ${domain}`, true);
+      if (delResult.success) {
+        ui.subStep(`Deleted: ${domain}`, 'success');
+        deletedCount++;
       }
     }
 

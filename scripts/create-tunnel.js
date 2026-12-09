@@ -6,25 +6,20 @@ const { IMAGES } = require('./runtime');
 const { TUNNELS_DIR, getEffectiveMode, generateLaunchers } = require('./runtime');
 const { findCloudflared } = require('./cloudflared-bin');
 const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
-const { checkCreate, TAG } = require('./tunnel-guard');
+const { planCreate, acquireCreateLock, TAG } = require('./tunnel-guard');
+const { readMeta, writeMeta } = require('./tunnel-meta');
 
-const [tunnelName, hostname, port] = process.argv.slice(2);
+// requestedName = what the user typed (displayName). The tunnel's id — folder name, Cloudflare
+// tunnel name, docker container — equals it unless it is already used on another domain.
+const [requestedName, hostname, port] = process.argv.slice(2);
 
-if (!tunnelName || !hostname || !port) {
+if (!requestedName || !hostname || !port) {
   process.stderr.write('Usage: node create-tunnel.js <tunnelName> <hostname> <port>\n');
   process.exit(1);
 }
 
-if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(tunnelName)) {
+if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(requestedName)) {
   process.stderr.write('Invalid tunnel name\n');
-  process.exit(1);
-}
-
-// Refuse before ANY side effect (Cloudflare API, cloudflared, mkdir): creating over an
-// existing tunnel overwrites its config.yml/launchers and repoints its DNS.
-const guard = checkCreate(tunnelName, hostname, TUNNELS_DIR);
-if (!guard.ok) {
-  process.stderr.write(`Error: ${TAG} ${guard.message}\n`);
   process.exit(1);
 }
 
@@ -42,9 +37,35 @@ function parseTunnelId(output) {
 }
 
 (async () => {
-let viaApi = null;
+// planCreate is check-then-act → hold the lock until the folder is written (released on exit).
 try {
-  const configDir = path.join(TUNNELS_DIR, tunnelName);
+  await acquireCreateLock(TUNNELS_DIR);
+} catch (e) {
+  process.stderr.write(`Error: ${e.message}\n`);
+  process.exit(1);
+}
+// Refuse before ANY side effect (Cloudflare API, cloudflared, mkdir): creating over an
+// existing tunnel overwrites its config.yml/launchers and repoints its DNS.
+const plan = planCreate(requestedName, hostname, TUNNELS_DIR);
+if (!plan.ok) {
+  process.stderr.write(`Error: ${TAG} ${plan.message}\n`);
+  process.exit(1);
+}
+const tunnelName = plan.id;
+if (tunnelName !== requestedName) {
+  process.stderr.write(`Note: "${requestedName}" is already used on another domain — creating it as "${tunnelName}" (shown as "${requestedName}")\n`);
+}
+
+let viaApi = null;
+const configDir = path.join(TUNNELS_DIR, tunnelName);
+// Failure after this point removes the folder only if THIS run created it — a folder that
+// existed before (leftover or case-variant of the same name) is never touched.
+const dirExistedBefore = fs.existsSync(configDir);
+const removeNewDir = () => {
+  if (dirExistedBefore) return;
+  try { fs.rmSync(configDir, { recursive: true, force: true }); } catch { /* best effort */ }
+};
+try {
 
   // A domain with its own Cloudflare token may live in another account than
   // cert.pem's — create the tunnel there via the API (the CNAME only works
@@ -53,6 +74,7 @@ try {
   // container (user 0:0) reads it through the bind mount, as before.
   viaApi = await createTunnelForHostname(tunnelName, hostname, configDir, { credMode: mode === 'docker' ? 0o644 : 0o600 });
   if (!viaApi.ok) {
+    removeNewDir(); // createTunnelForHostname may have mkdir'd before failing to save credentials
     process.stderr.write(`Error: ${viaApi.error}\n`);
     process.exit(1);
   }
@@ -76,6 +98,7 @@ try {
 
   tunnelId = parseTunnelId(out);
   if (!tunnelId) {
+    removeNewDir();
     process.stderr.write(`Could not extract tunnel ID from output:\n${out}\n`);
     process.exit(1);
   }
@@ -129,6 +152,12 @@ ingress:
 `);
   try { fs.chmodSync(configDest, 0o644); } catch {}
 
+  // displayName only when it differs from the id (legacy tunnels have none = id).
+  const meta = readMeta(tunnelName);
+  if (plan.displayName !== tunnelName) meta.displayName = plan.displayName;
+  else delete meta.displayName; // stale value from a leftover folder
+  writeMeta(tunnelName, meta);
+
   if (mode === 'docker') {
     // docker-compose inside tunnel folder (volume . = this folder)
     fs.writeFileSync(path.join(configDir, 'docker-compose.yml'), `version: '3.8'
@@ -148,7 +177,7 @@ services:
 
   generateLaunchers(tunnelName);
 
-  process.stdout.write(`CREATED:${tunnelId}\n`);
+  process.stdout.write(`CREATED:${tunnelId}\nNAME:${tunnelName}\n`);
 } catch (err) {
   let message = err.message;
   // A tunnel already created in the domain's Cloudflare account must not be
@@ -157,6 +186,7 @@ services:
     const rb = await viaApi.rollback();
     message += ` — ${describeRollback(viaApi, rb)}`;
   }
+  removeNewDir();
   process.stderr.write(`Error: ${message}\n`);
   process.exit(1);
 }

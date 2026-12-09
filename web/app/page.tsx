@@ -7,7 +7,8 @@ import CreateTunnelModal from '@/components/CreateTunnelModal'
 import type { TunnelHealth, TunnelHealthResponse } from '@/lib/health'
 
 interface Tunnel {
-  name: string
+  name: string // internal id (folder name) — used for every /api/tunnels/[name]/... call
+  displayName?: string // what the user typed; absent = same as name
   running: boolean
   containerId?: string
   hostname?: string
@@ -98,7 +99,7 @@ export default function DashboardPage() {
 
   const filteredTunnels = tunnels.filter(t => {
     const q = search.toLowerCase()
-    const matchesSearch = !q || t.name.toLowerCase().includes(q) || t.hostname?.toLowerCase().includes(q)
+    const matchesSearch = !q || t.name.toLowerCase().includes(q) || t.displayName?.toLowerCase().includes(q) || t.hostname?.toLowerCase().includes(q)
     const matchesFilter =
       filter === 'all' || (filter === 'running' && t.running) || (filter === 'stopped' && !t.running)
     return matchesSearch && matchesFilter

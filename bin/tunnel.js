@@ -92,6 +92,7 @@ function cmdSetup() {
 
 function cmdList(args) {
   const runtime = require(scriptPath('runtime.js'));
+  const { readMeta } = require(scriptPath('tunnel-meta.js'));
   const json = args.includes('--json');
   const names = Array.from(new Set([...runtime.getTunnelNames(), ...runtime.getDockerTunnelNames()])).sort();
   const processes = runtime.getCloudflaredProcesses();
@@ -99,7 +100,8 @@ function cmdList(args) {
   const rows = names.map(name => {
     const isDocker = runtime.dockerStatus(name);
     const isNative = !isDocker && runtime.nativeRunning(name, processes);
-    return { name, running: isDocker || isNative, mode: isDocker ? 'docker' : (isNative ? 'native' : null) };
+    // name = id (what start/stop take); displayName = what the user typed (differs only for a name reused on another domain)
+    return { name, displayName: readMeta(name).displayName || name, running: isDocker || isNative, mode: isDocker ? 'docker' : (isNative ? 'native' : null) };
   });
 
   if (json) {
@@ -111,7 +113,7 @@ function cmdList(args) {
     return;
   }
   for (const r of rows) {
-    console.log(`${r.running ? '●' : '○'} ${r.name}${r.mode ? ` (${r.mode})` : ''}`);
+    console.log(`${r.running ? '●' : '○'} ${r.name}${r.displayName !== r.name ? ` "${r.displayName}"` : ''}${r.mode ? ` (${r.mode})` : ''}`);
   }
 }
 

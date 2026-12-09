@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { getDockerContainerNames, getCloudflaredProcesses, nativeRunning, TUNNELS_DIR } = require('./runtime');
 const { readState: readAuthGateState } = require('./auth-gate');
-const { getAutostart } = require('./tunnel-meta');
+const { readMeta } = require('./tunnel-meta');
 
 
 function getHostnameFromConfig(tunnelName) {
@@ -45,14 +45,19 @@ function listTunnels(filterName) {
   const dockerContainers = getDockerContainerNames();
   const nativeProcesses = getCloudflaredProcesses();
 
-  return folders.map(name => ({
-    name,
-    running: dockerContainers.has(`cloudflared-tunnel-${name}`) || nativeRunning(name, nativeProcesses),
-    hostname: getHostnameFromConfig(name),
-    port: getPortFromConfig(name),
-    authGate: { enabled: !!readAuthGateState(name).enabled },
-    autostart: getAutostart(name),
-  }));
+  return folders.map(name => {
+    const meta = readMeta(name);
+    return {
+      name,
+      // What the user typed; differs from `name` (the id) only for a name reused on another domain.
+      displayName: typeof meta.displayName === 'string' && meta.displayName.trim() ? meta.displayName.trim() : name,
+      running: dockerContainers.has(`cloudflared-tunnel-${name}`) || nativeRunning(name, nativeProcesses),
+      hostname: getHostnameFromConfig(name),
+      port: getPortFromConfig(name),
+      authGate: { enabled: !!readAuthGateState(name).enabled },
+      autostart: meta.autostart === true,
+    };
+  });
 }
 
 if (require.main === module) {

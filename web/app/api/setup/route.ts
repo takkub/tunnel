@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { runScript } from '@/lib/scripts'
+import { createdName, conflictError } from '@/lib/tunnelGuard'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,9 +12,12 @@ export async function POST(req: Request) {
     }
     const safeName = name.trim().toLowerCase()
     const output = await runScript('create-tunnel.js', [safeName, hostname.trim(), String(port)])
-    return NextResponse.json({ message: `สร้าง ${safeName} แล้ว`, output })
+    return NextResponse.json({ message: `สร้าง ${safeName} แล้ว`, name: createdName(output, safeName), displayName: safeName, output })
   } catch (e) {
     console.error(e)
-    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 })
+    const message = e instanceof Error ? e.message : String(e)
+    const conflict = conflictError(message)
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 })
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }

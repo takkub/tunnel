@@ -2,7 +2,8 @@
 import { useState, useEffect } from 'react'
 
 interface Props {
-  tunnelName: string
+  tunnelName: string // id, for API calls
+  displayName?: string // shown to the user; defaults to the id
   tunnelRunning?: boolean
   onSuccess: (msg: string, type?: 'success' | 'warning') => void
   onError: (msg: string) => void
@@ -14,7 +15,7 @@ function formatHHmm(iso: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-export default function AuthGateModal({ tunnelName, tunnelRunning, onSuccess, onError, onClose }: Props) {
+export default function AuthGateModal({ tunnelName, displayName, tunnelRunning, onSuccess, onError, onClose }: Props) {
   const [loadingState, setLoadingState] = useState(true)
   const [initialEnabled, setInitialEnabled] = useState(false)
   const [enabled, setEnabled] = useState(false)
@@ -101,7 +102,10 @@ export default function AuthGateModal({ tunnelName, tunnelRunning, onSuccess, on
         <div className="mx-auto mb-5 w-10 h-1 rounded-full bg-zinc-700 md:hidden" />
 
         <div className="flex items-center justify-between mb-5">
-          <h2 className="text-lg font-semibold text-zinc-100">Password Protection</h2>
+          <h2 className="text-lg font-semibold text-zinc-100 min-w-0 truncate">
+            Password Protection
+            <span className="block text-xs font-normal text-zinc-500 truncate">{displayName || tunnelName}</span>
+          </h2>
           <button onClick={onClose} className="w-10 h-10 rounded-lg bg-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center justify-center text-sm transition-colors">
             ✕
           </button>

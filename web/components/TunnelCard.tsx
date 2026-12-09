@@ -7,7 +7,8 @@ import type { HealthState, TunnelHealth } from '@/lib/health'
 export type { HealthState, TunnelHealth }
 
 interface Tunnel {
-  name: string
+  name: string // internal id (folder name) — used for every /api/tunnels/[name]/... call
+  displayName?: string // what the user typed; absent = same as name
   running: boolean
   hostname?: string
   port?: number | null
@@ -76,6 +77,10 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
   const [gateLockedUntil, setGateLockedUntil] = useState<string | null>(null)
 
   const busy = busyAction !== null
+  const title = tunnel.displayName || tunnel.name
+  const showId = title !== tunnel.name
+  // Server messages name the tunnel by its id; show the user's name instead.
+  const say = (msg: string) => (showId ? msg.split(tunnel.name).join(title) : msg)
   const hasHostname = !!(tunnel.hostname && tunnel.hostname !== 'cfd')
   const healthState: HealthState = health?.health ?? (tunnel.running ? 'connected' : 'stopped')
   const activeConnections = health?.activeConnections ?? (tunnel.running ? undefined : 0)
@@ -121,7 +126,7 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
         setAutostart(!next)
         onToast(data.error ?? 'เกิดข้อผิดพลาด', 'error')
       } else {
-        onToast(next ? 'เปิด autostart แล้ว' : 'ปิด autostart แล้ว', 'success')
+        onToast(`${title}: ${next ? 'เปิด autostart แล้ว' : 'ปิด autostart แล้ว'}`, 'success')
       }
     } catch {
       setAutostart(!next)
@@ -140,7 +145,7 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
       : `/api/tunnels/${tunnel.name}/${type}`
     const res = await fetch(url, { method })
     const data = await res.json()
-    onToast(data.message ?? data.error ?? 'เสร็จแล้ว', res.ok ? 'success' : 'error')
+    onToast(say(data.message ?? data.error ?? 'เสร็จแล้ว'), res.ok ? 'success' : 'error')
     await onRefresh()
     setBusyAction(null)
     setConfirmDelete(false)
@@ -155,7 +160,7 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
       body: JSON.stringify({ hostname: hostname.trim() }),
     })
     const data = await res.json()
-    onToast(data.message ?? data.error ?? 'เสร็จแล้ว', res.ok ? 'success' : 'error')
+    onToast(say(data.message ?? data.error ?? 'เสร็จแล้ว'), res.ok ? 'success' : 'error')
     if (res.ok) { setDnsSuccess(true); setTimeout(() => setDnsSuccess(false), 2000) }
     setDnsLoading(false)
     setShowDns(false)
@@ -199,7 +204,10 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
         {/* Header */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-zinc-100 text-sm truncate">{tunnel.name}</p>
+            <p className="font-semibold text-zinc-100 text-sm truncate" title={showId ? `${title} (id: ${tunnel.name})` : title}>
+              {title}
+              {showId && <span className="ml-1.5 font-mono text-[10px] font-normal text-zinc-500">{tunnel.name}</span>}
+            </p>
             {hasHostname && (
               <div className="flex items-center flex-wrap gap-1 gap-y-1 mt-0.5">
                 <p className="text-xs text-zinc-500 truncate">{tunnel.hostname}</p>
@@ -463,6 +471,15 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
           )}
         </div>
 
+        {/* Delete confirm — spell out which tunnel (names can repeat across domains) */}
+        {confirmDelete && (
+          <p role="alert" className="text-xs text-red-300 bg-red-500/10 border border-red-500/20 rounded-lg px-2.5 py-1.5 break-all animate-slide-up">
+            ลบ <span className="font-semibold">{title}</span>
+            {showId && <span className="font-mono text-red-300/70"> ({tunnel.name})</span>}
+            {hasHostname && <> · <span className="font-mono">{tunnel.hostname}</span></>} ?
+          </p>
+        )}
+
         {/* DNS expand — change hostname */}
         {showDns && (
           <div className="flex gap-1.5 items-center animate-slide-up">
@@ -506,6 +523,7 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
       {showAuthGate && (
         <AuthGateModal
           tunnelName={tunnel.name}
+          displayName={title}
           tunnelRunning={tunnel.running || healthState === 'foreign'}
           onSuccess={async (msg, type = 'success') => {
             setShowAuthGate(false)
@@ -518,7 +536,7 @@ export default function TunnelCard({ tunnel, health, onRefresh, onToast }: Props
       )}
 
       {showLog && (
-        <TunnelLogModal tunnelName={tunnel.name} onClose={() => setShowLog(false)} />
+        <TunnelLogModal tunnelName={tunnel.name} displayName={title} onClose={() => setShowLog(false)} />
       )}
     </div>
   )

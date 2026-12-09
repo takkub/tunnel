@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { runScript } from '@/lib/scripts'
-import { TUNNELS_DIR } from '@/lib/paths'
-import { createConflict, CONFLICT_TAG } from '@/lib/tunnelGuard'
+import { createdName, conflictError } from '@/lib/tunnelGuard'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,18 +23,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'name, hostname, port required' }, { status: 400 })
     }
     const safeName = name.trim().toLowerCase()
-    // Never create over an existing tunnel (name, any case) or one already serving this hostname.
-    const conflict = createConflict(TUNNELS_DIR, safeName, hostname.trim())
-    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 })
+    // create-tunnel.js decides under a lock: never over an existing tunnel of the same name on the
+    // same domain, nor one already serving this hostname (its tagged refusal → 409 below); the same
+    // name on another domain gets its own id. `name` in the answer is the real id (use it for
+    // /api/tunnels/[name]/...), `displayName` is what the user typed.
     const output = await runScript('create-tunnel.js', [safeName, hostname.trim(), String(port)])
-    return NextResponse.json({ message: `สร้าง ${safeName} แล้ว`, output })
+    return NextResponse.json({ message: `สร้าง ${safeName} แล้ว`, name: createdName(output, safeName), displayName: safeName, output })
   } catch (e) {
     console.error(e)
     const message = e instanceof Error ? e.message : String(e)
-    // The script re-checks (race / another caller) and tags its refusal.
-    if (message.includes(CONFLICT_TAG)) {
-      return NextResponse.json({ error: message.replace(/^Error:\s*/, '').replace(CONFLICT_TAG, '').trim() }, { status: 409 })
-    }
+    const conflict = conflictError(message)
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 })
     return NextResponse.json({ error: message }, { status: 500 })
   }
 }

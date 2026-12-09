@@ -5,6 +5,7 @@ const path = require('path');
 const readline = require('readline');
 const ui = require('./ui-helper');
 const { ROOT, TUNNELS_DIR } = require('./runtime');
+const tunnelMatch = require('./tunnel-match');
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -234,9 +235,10 @@ async function main() {
   }
 
   // ตรวจสอบ containers ที่ค้างอยู่
-  const containerCheck = exec(`docker ps -a --filter name=cloudflared-tunnel-${tunnelName} --format "{{.ID}}"`);
-  if (containerCheck && typeof containerCheck === 'string' && containerCheck.trim()) {
-    const containerIds = containerCheck.trim().split('\n');
+  // exact container name only — `--filter name=` is a substring match (huy → huy-novaonehub)
+  const containerCheck = exec('docker ps -a --format "{{.ID}} {{.Names}}"');
+  const containerIds = typeof containerCheck === 'string' ? tunnelMatch.exactContainerIds(containerCheck, tunnelName) : [];
+  if (containerIds.length) {
     containerIds.forEach(id => {
       exec(`docker stop ${id}`);
       exec(`docker rm ${id}`);
@@ -253,17 +255,11 @@ async function main() {
     execSync('cloudflared --version', { stdio: 'pipe' });
 
     const list = exec('cloudflared tunnel list');
-    if (list) {
-      const lines = list.split('\n');
-      for (const line of lines) {
-        const match = line.match(/([a-f0-9-]{36})\s+(\S+)/i);
-        if (match && match[2].includes(tunnelName)) {
-          tunnelId = match[1];
-          ui.subStep(`Found tunnel: ${ui.c.cyan}${match[2]}${ui.c.reset}`, 'success');
-          success.push(`Found tunnel: ${match[2]} (${tunnelId})`);
-          break;
-        }
-      }
+    const found = typeof list === 'string' ? tunnelMatch.findTunnelInList(list, tunnelName) : null;
+    if (found) {
+      tunnelId = found.id;
+      ui.subStep(`Found tunnel: ${ui.c.cyan}${found.name}${ui.c.reset}`, 'success');
+      success.push(`Found tunnel: ${found.name} (${tunnelId})`);
     }
 
     // ถ้าไม่เจอจาก list ลองหาจากไฟล์
@@ -312,26 +308,20 @@ async function main() {
     try {
       const routes = exec('cloudflared tunnel route dns list');
       if (routes) {
-        const lines = routes.split('\n');
         let deletedCount = 0;
 
-        for (const line of lines) {
-          if (line.includes(tunnelId) || line.includes(tunnelName)) {
-            const match = line.match(/([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
-            if (match) {
-              const domain = match[1];
-              if (!domainsToDelete.includes(domain)) {
-                domainsToDelete.push(domain);
-              }
+        // only routes carrying THIS tunnel's uuid or a hostname from its own config.yml
+        for (const domain of tunnelMatch.routeHostnamesFor(routes, tunnelId, tunnelMatch.configHostnames(TUNNELS_DIR, tunnelName))) {
+          if (!domainsToDelete.includes(domain)) {
+            domainsToDelete.push(domain);
+          }
 
-              // ลบ route mapping
-              const deleted = exec(`cloudflared tunnel route dns delete ${tunnelId} ${domain}`);
-              if (deleted !== null) {
-                deletedCount++;
-                ui.subStep(`Deleted DNS route: ${domain}`, 'success');
-                success.push(`Deleted DNS route: ${domain}`);
-              }
-            }
+          // ลบ route mapping
+          const deleted = exec(`cloudflared tunnel route dns delete ${tunnelId} ${domain}`);
+          if (deleted !== null) {
+            deletedCount++;
+            ui.subStep(`Deleted DNS route: ${domain}`, 'success');
+            success.push(`Deleted DNS route: ${domain}`);
           }
         }
 
@@ -401,7 +391,7 @@ async function main() {
             const record = allRecords.find(r =>
               r.type === 'CNAME' &&
               r.name === domain &&
-              r.content.includes('cfargotunnel.com')
+              r.content.includes(`${tunnelId}.cfargotunnel.com`) // never another tunnel's CNAME
             );
 
             if (record) {
