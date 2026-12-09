@@ -80,11 +80,11 @@ async function bootstrap() {
 }
 
 // --hidden is how we relaunch ourselves as a Windows/Linux login item (passed
-// via setLoginItemSettings' `args`); wasOpenedAsHidden is macOS's equivalent
-// signal for a login item opened via openAsHidden.
+// via setLoginItemSettings' `args`); wasOpenedAtLogin is macOS's equivalent
+// (Electron 44 removed openAsHidden/wasOpenedAsHidden, macOS 12 and below only).
 function shouldStartHidden(): boolean {
   if (process.argv.includes('--hidden')) return true
-  return Boolean(app.getLoginItemSettings().wasOpenedAsHidden)
+  return Boolean(app.getLoginItemSettings().wasOpenedAtLogin)
 }
 
 function createWindow(hidden: boolean) {

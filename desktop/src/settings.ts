@@ -34,7 +34,6 @@ export function readDesktopSettings(): DesktopSettings {
 export function applyLoginItemSettings(settings: DesktopSettings): void {
   app.setLoginItemSettings({
     openAtLogin: settings.launchAtLogin,
-    openAsHidden: true, // macOS only; ignored elsewhere
     args: ['--hidden'], // Windows/Linux: how we detect a login-item launch
   })
 

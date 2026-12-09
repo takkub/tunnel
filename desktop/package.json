@@ -79,14 +79,14 @@
   },
   "dependencies": {
     "dotenv": "^17.2.3",
-    "electron-updater": "^6.3.9",
+    "electron-updater": "6.8.12",
     "get-port": "^5.1.1"
   },
   "devDependencies": {
-    "@types/node": "^20",
+    "@types/node": "^24",
     "cross-env": "^7.0.3",
-    "electron": "^31.7.7",
-    "electron-builder": "24.6.3",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.1",
     "typescript": "^5.5.3"
   }
 }
