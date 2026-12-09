@@ -13,14 +13,14 @@ const path = require('path');
 function makeTempRoot() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-root-'));
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  for (const f of ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js', 'tunnel-account.js']) {
+  for (const f of ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js', 'tunnel-account.js', 'tunnel-guard.js']) {
     fs.copyFileSync(path.join(__dirname, '..', f), path.join(dir, 'scripts', f));
   }
   return dir;
 }
 
 function loadModule(root, dataDir) {
-  const files = ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js', 'tunnel-account.js'];
+  const files = ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js', 'tunnel-account.js', 'tunnel-guard.js'];
   for (const f of files) {
     delete require.cache[require.resolve(path.join(root, 'scripts', f))];
   }

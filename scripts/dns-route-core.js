@@ -9,6 +9,7 @@ const path = require('path');
 const domains = require('./domains');
 const cloudflareApi = require('./cloudflare-api');
 const tunnelAccount = require('./tunnel-account');
+const { checkHostnameFree } = require('./tunnel-guard');
 
 function readTunnelId(configPath) {
   const cfg = fs.readFileSync(configPath, 'utf8');
@@ -47,6 +48,11 @@ async function routeDns(tunnelName, hostname, opts) {
       return { ok: false, message: `Could not read tunnel ID from ${configPath}` };
     }
   }
+
+  // Repointing a hostname another local tunnel already serves would silently
+  // drop that tunnel (its CNAME is overwritten) — refuse, default-deny.
+  const free = checkHostnameFree(hostname, tunnelName, tunnelsDir);
+  if (!free.ok) return { ok: false, conflict: true, message: free.message };
 
   const configuredDomains = domains.loadDomains();
   // Token + zone of the domain that owns this hostname (its own token, else

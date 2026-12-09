@@ -11,7 +11,7 @@ const path = require('path');
 // TUNNEL_ROOT/TUNNEL_DATA_DIR at require time).
 const FILES = [
   'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js',
-  'tunnel-account.js', 'dns-route-core.js', 'auth-gate-cf-rule.js', 'auth-gate-country.js', 'delete-tunnel.js', 'ui-helper.js',
+  'tunnel-account.js', 'tunnel-guard.js', 'dns-route-core.js', 'auth-gate-cf-rule.js', 'auth-gate-country.js', 'delete-tunnel.js', 'ui-helper.js',
 ];
 
 function setup(t, { globalToken = 'global-tok', globalZone } = {}) {

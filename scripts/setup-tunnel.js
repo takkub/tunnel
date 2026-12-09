@@ -9,6 +9,7 @@ const { TUNNELS_DIR, getEffectiveMode, generateLaunchers, nativeStart, getRuntim
 const { findCloudflared, ensureCloudflared } = require('./cloudflared-bin');
 const { routeDns } = require('./dns-route-core');
 const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
+const { checkCreate } = require('./tunnel-guard');
 let createdViaApi = null; // set while an API-created tunnel has no local config yet (see main().catch)
 
 if (process.env.CI === '1' || !process.stdin.isTTY) {
@@ -112,6 +113,15 @@ async function main() {
 
   console.log('');
   ui.info(`Folder name: ${ui.c.cyan}${folderName}${ui.c.reset}`);
+
+  // Refuse before any Cloudflare call / file write: setting up over an existing
+  // tunnel overwrites its config.yml and repoints its DNS.
+  const guard = checkCreate(tunnelName, domain, TUNNELS_DIR);
+  if (!guard.ok) {
+    ui.error(guard.message);
+    rl.close();
+    process.exit(1);
+  }
 
   // Summary
   ui.summaryBox('Configuration Summary', [

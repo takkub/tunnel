@@ -6,6 +6,7 @@ const { IMAGES } = require('./runtime');
 const { TUNNELS_DIR, getEffectiveMode, generateLaunchers } = require('./runtime');
 const { findCloudflared } = require('./cloudflared-bin');
 const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
+const { checkCreate, TAG } = require('./tunnel-guard');
 
 const [tunnelName, hostname, port] = process.argv.slice(2);
 
@@ -16,6 +17,14 @@ if (!tunnelName || !hostname || !port) {
 
 if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(tunnelName)) {
   process.stderr.write('Invalid tunnel name\n');
+  process.exit(1);
+}
+
+// Refuse before ANY side effect (Cloudflare API, cloudflared, mkdir): creating over an
+// existing tunnel overwrites its config.yml/launchers and repoints its DNS.
+const guard = checkCreate(tunnelName, hostname, TUNNELS_DIR);
+if (!guard.ok) {
+  process.stderr.write(`Error: ${TAG} ${guard.message}\n`);
   process.exit(1);
 }
 
