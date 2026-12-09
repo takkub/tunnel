@@ -9,8 +9,8 @@ const https = require('https');
 const ui = require('./ui-helper');
 const runtime = require('./runtime');
 const cloudflaredBin = require('./cloudflared-bin');
-const settingsStore = require('./settings-store');
 const domains = require('./domains');
+const tunnelAccount = require('./tunnel-account');
 try { require('dotenv').config({ path: path.join(runtime.DATA_DIR, '.env') }); } catch {}
 
 // Bounded so a hung Docker Desktop / cloudflared login prompt / offline
@@ -111,6 +111,13 @@ function shouldTryDocker(tunnelName) {
   return runtime.getDockerContainerNames().has(`cloudflared-tunnel-${tunnelName}`);
 }
 
+function readTunnelIdFromConfig(configPath) {
+  try {
+    const m = fs.readFileSync(configPath, 'utf8').match(/^tunnel:\s*([a-f0-9-]{36})/m);
+    return m ? m[1] : null;
+  } catch (_) { return null; }
+}
+
 function getHostnamesFromConfig(name) {
   try {
     const configPath = path.join(runtime.TUNNELS_DIR, name, 'config.yml');
@@ -124,14 +131,14 @@ function getHostnamesFromConfig(name) {
   } catch (_) { return []; }
 }
 
-function cfRequest(method, urlPath) {
+function cfRequest(method, urlPath, apiToken) {
   return new Promise(resolve => {
     const options = {
       hostname: 'api.cloudflare.com',
       path: urlPath,
       method,
       headers: {
-        'Authorization': `Bearer ${settingsStore.getCloudflareToken()}`,
+        'Authorization': `Bearer ${apiToken}`,
         'Content-Type': 'application/json'
       }
     };
@@ -149,29 +156,36 @@ function cfRequest(method, urlPath) {
 }
 
 async function deleteDnsRecords(hostnames) {
-  const token = settingsStore.getCloudflareToken();
-  if (!token) {
-    console.warn('[WARN] Missing Cloudflare API token, skipping DNS deletion');
-    return [];
-  }
   const failed = [];
   for (const hostname of hostnames) {
-    // Resolve per-hostname, not a single fixed settingsStore.getZoneId() —
-    // a hostname on a 2nd+ domain lives in a different zone (see domains.js).
-    const { zoneId } = domains.resolveZone(hostname);
+    // Resolve per-hostname (zone AND token): a hostname on a 2nd+ domain lives
+    // in a different zone, possibly a different Cloudflare account with its
+    // own token (see domains.js resolveCredentials).
+    const creds = domains.resolveCredentials(hostname);
+    const { zoneId, apiToken: token } = creds;
+    if (creds.zoneInvalid) {
+      const msg = domains.zoneInvalidMessage(creds, hostname);
+      console.warn(`[WARN] ${msg}, skipping DNS deletion`);
+      failed.push(`DNS ${hostname}: ${msg}`);
+      continue;
+    }
+    if (!token) {
+      console.warn(`[WARN] Missing Cloudflare API token for ${hostname}, skipping DNS deletion`);
+      continue;
+    }
     if (!zoneId) {
       console.warn(`[WARN] Could not resolve Cloudflare zone for ${hostname} (add its domain in Settings › Domains), skipping DNS deletion`);
       failed.push(`DNS ${hostname}: zone not resolved`);
       continue;
     }
     try {
-      const res = await cfRequest('GET', `/client/v4/zones/${zoneId}/dns_records?name=${hostname}`);
+      const res = await cfRequest('GET', `/client/v4/zones/${zoneId}/dns_records?name=${hostname}`, token);
       if (!res || !res.success || !res.result?.length) {
         console.warn(`[WARN] No DNS record found for: ${hostname}`);
         continue;
       }
       for (const record of res.result) {
-        const del = await cfRequest('DELETE', `/client/v4/zones/${zoneId}/dns_records/${record.id}`);
+        const del = await cfRequest('DELETE', `/client/v4/zones/${zoneId}/dns_records/${record.id}`, token);
         if (del?.success) console.log(`[OK] Deleted DNS record: ${hostname}`);
         else { console.warn(`[WARN] Failed to delete DNS record: ${hostname}`); failed.push(`DNS ${hostname}`); }
       }
@@ -219,8 +233,25 @@ async function deleteTunnel(tunnelName) {
   }
 
   console.log('[2/5] Deleting Cloudflare tunnel...');
+  const apiTunnelDir = path.join(runtime.TUNNELS_DIR, tunnelName);
+  const configYml = path.join(apiTunnelDir, 'config.yml');
+  const tunnelId = readTunnelIdFromConfig(configYml);
+  // Tunnel created in a domain's own Cloudflare account (API-created) must be
+  // deleted with that domain's token — cloudflared's cert.pem is another account.
+  const viaApi = tunnelId
+    ? await tunnelAccount.deleteTunnelForHostnames(apiTunnelDir, tunnelId, getHostnamesFromConfig(tunnelName))
+    : null;
   const bin = cloudflaredBin.findCloudflared();
-  if (bin) {
+  // API delete failed: the cloudflared CLI is only tried when the tunnel is known
+  // to be in cert.pem's account (viaApi.fallbackToCli); otherwise the CLI can't
+  // reach it and the real error (naming the domain) is reported instead.
+  if (viaApi && !viaApi.ok && viaApi.fallbackToCli) {
+    ui.warning(`Cloudflare API tunnel delete failed (${viaApi.error}) — trying cloudflared (same account as cert.pem)`);
+  }
+  if (viaApi && (viaApi.ok || !viaApi.fallbackToCli)) {
+    if (viaApi.ok) console.log(`[OK] Deleted Cloudflare tunnel via API (domain ${viaApi.domain})`);
+    else { ui.warning(`tunnel delete failed: ${viaApi.error}`); failedSteps.push(`cloudflare api delete: ${viaApi.error}`); }
+  } else if (bin) {
     const cleanup = execFile(bin, ['tunnel', 'cleanup', tunnelName], CLOUDFLARED_TIMEOUT_MS);
     if (!cleanup.ok) { ui.warning(`tunnel cleanup failed: ${cleanup.error}`); failedSteps.push(`cloudflared cleanup: ${cleanup.error}`); }
     const del = execFile(bin, ['tunnel', 'delete', '-f', tunnelName], CLOUDFLARED_TIMEOUT_MS);

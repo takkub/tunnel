@@ -4,6 +4,7 @@ import { getCloudflaredStatus } from '@/lib/cloudflared'
 import { isDockerAvailable, getRuntimeMode, getEffectiveMode, setRuntimeMode } from '@/lib/runtime'
 import { TUNNEL_DATA_DIR } from '@/lib/paths'
 import { getAppVersion } from '@/lib/version'
+import { isValidZoneId } from '@/lib/domains-store'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,9 +37,20 @@ export async function PUT(req: Request) {
     const body = await req.json()
 
     if (body.cloudflare) {
+      // Central Zone ID: trim; '' clears; anything else non-hex-32 is refused (it goes into API URL paths).
+      let zoneId: string | undefined = body.cloudflare.zoneId
+      if (zoneId !== undefined) {
+        if (typeof zoneId !== 'string') {
+          return NextResponse.json({ error: 'cloudflare.zoneId must be a string' }, { status: 400 })
+        }
+        zoneId = zoneId.trim()
+        if (zoneId && !isValidZoneId(zoneId)) {
+          return NextResponse.json({ error: 'cloudflare.zoneId must be a 32-character hex Cloudflare Zone ID (or empty to clear it)' }, { status: 400 })
+        }
+      }
       setCloudflareSettings({
         apiToken: body.cloudflare.apiToken,
-        zoneId: body.cloudflare.zoneId,
+        zoneId,
         zoneName: body.cloudflare.zoneName,
       })
     }

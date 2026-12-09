@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const cloudflareApi = require('../cloudflare-api');
-const settingsStore = require('../settings-store');
+const domains = require('../domains');
 const { buildRulePayload, upsertCountryRule, removeCountryRule } = require('../auth-gate-cf-rule');
 
 test('buildRulePayload: pure expression builder, no network call', () => {
@@ -18,8 +18,7 @@ test('buildRulePayload: empty allowlist still produces a well-formed (always-blo
 });
 
 test('upsertCountryRule: no api token configured -> ok:false, no throw', async (t) => {
-  t.mock.method(settingsStore, 'getCloudflareToken', () => null);
-  t.mock.method(settingsStore, 'getZoneId', () => 'zone1');
+  t.mock.method(domains, 'resolveCredentials', () => ({ apiToken: null, zoneId: 'zone1' }));
   const res = await upsertCountryRule('promptpay', 'pay.example.com', ['TH'], null);
   assert.equal(res.ok, false);
   assert.match(res.error, /Cloudflare API token/);
@@ -27,8 +26,7 @@ test('upsertCountryRule: no api token configured -> ok:false, no throw', async (
 
 test('upsertCountryRule: creates a new rule (POST) when no existing rule id is recorded', async (t) => {
   const entrypoint = { success: true, result: { id: 'ruleset1', rules: [] } };
-  t.mock.method(settingsStore, 'getCloudflareToken', () => 'tok');
-  t.mock.method(settingsStore, 'getZoneId', () => 'zone1');
+  t.mock.method(domains, 'resolveCredentials', () => ({ apiToken: 'tok', zoneId: 'zone1' }));
   const calls = [];
   t.mock.method(cloudflareApi, 'cfApiRequest', async (method, urlPath, apiToken, body) => {
     calls.push({ method, urlPath, body });
@@ -46,8 +44,7 @@ test('upsertCountryRule: creates a new rule (POST) when no existing rule id is r
 
 test('upsertCountryRule: updates in place (PATCH) when the existing rule id is still present', async (t) => {
   const entrypoint = { success: true, result: { id: 'ruleset1', rules: [{ id: 'rule1' }] } };
-  t.mock.method(settingsStore, 'getCloudflareToken', () => 'tok');
-  t.mock.method(settingsStore, 'getZoneId', () => 'zone1');
+  t.mock.method(domains, 'resolveCredentials', () => ({ apiToken: 'tok', zoneId: 'zone1' }));
   const calls = [];
   t.mock.method(cloudflareApi, 'cfApiRequest', async (method, urlPath, apiToken, body) => {
     calls.push({ method, urlPath, body });
@@ -65,8 +62,7 @@ test('upsertCountryRule: updates in place (PATCH) when the existing rule id is s
 
 test('upsertCountryRule: a 403/permission-style Cloudflare error is surfaced as cfError text, not thrown', async (t) => {
   const entrypoint = { success: true, result: { id: 'ruleset1', rules: [] } };
-  t.mock.method(settingsStore, 'getCloudflareToken', () => 'tok');
-  t.mock.method(settingsStore, 'getZoneId', () => 'zone1');
+  t.mock.method(domains, 'resolveCredentials', () => ({ apiToken: 'tok', zoneId: 'zone1' }));
   t.mock.method(cloudflareApi, 'cfApiRequest', async (method) => {
     if (method === 'GET') return entrypoint;
     return { success: false, errors: [{ code: 10000, message: 'Authentication error' }] };
@@ -84,8 +80,7 @@ test('removeCountryRule: no ruleId is a no-op success', async () => {
 
 test('removeCountryRule: deletes an existing rule', async (t) => {
   const entrypoint = { success: true, result: { id: 'ruleset1', rules: [{ id: 'rule1' }] } };
-  t.mock.method(settingsStore, 'getCloudflareToken', () => 'tok');
-  t.mock.method(settingsStore, 'getZoneId', () => 'zone1');
+  t.mock.method(domains, 'resolveCredentials', () => ({ apiToken: 'tok', zoneId: 'zone1' }));
   const calls = [];
   t.mock.method(cloudflareApi, 'cfApiRequest', async (method, urlPath) => {
     calls.push({ method, urlPath });
@@ -101,8 +96,7 @@ test('removeCountryRule: deletes an existing rule', async (t) => {
 
 test('removeCountryRule: rule already gone from the ruleset is treated as success', async (t) => {
   const entrypoint = { success: true, result: { id: 'ruleset1', rules: [] } };
-  t.mock.method(settingsStore, 'getCloudflareToken', () => 'tok');
-  t.mock.method(settingsStore, 'getZoneId', () => 'zone1');
+  t.mock.method(domains, 'resolveCredentials', () => ({ apiToken: 'tok', zoneId: 'zone1' }));
   t.mock.method(cloudflareApi, 'cfApiRequest', async () => entrypoint);
 
   const res = await removeCountryRule('rule1');

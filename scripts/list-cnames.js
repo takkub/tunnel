@@ -1,26 +1,25 @@
 try { require('dotenv').config(); } catch {}
 const { listDnsRecords } = require('./cloudflare-api');
-const settingsStore = require('./settings-store');
+const domains = require('./domains');
 const ui = require('./ui-helper');
 
 async function main() {
     ui.header('CNAME Checker', 'List all Tunnel CNAME records');
 
-    const zoneId = settingsStore.getZoneId();
-    const apiToken = settingsStore.getCloudflareToken();
+    // Every managed zone, each with its own domain token (else the global one).
+    const zones = domains.listZoneCredentials().filter(z => z.apiToken);
 
-    if (!zoneId || !apiToken) {
+    if (zones.length === 0) {
         ui.error('Missing Cloudflare configuration');
-        console.log(`  ${ui.c.dim}Set these in Settings, or in your .env file:${ui.c.reset}`);
-        console.log(`  ${ui.c.dim}ZONE_ID=${zoneId || 'MISSING'}${ui.c.reset}`);
-        console.log(`  ${ui.c.dim}CLOUDFLARE_API_TOKEN=${apiToken ? '********' : 'MISSING'}${ui.c.reset}`);
+        console.log(`  ${ui.c.dim}Set the API token + a domain/zone in Settings, or ZONE_ID / CLOUDFLARE_API_TOKEN in your .env file${ui.c.reset}`);
         process.exit(1);
     }
 
     ui.step(1, 1, `${ui.icons.cloud} Fetching DNS records from Cloudflare...`);
 
     try {
-        const records = await listDnsRecords(zoneId, apiToken);
+        const records = [];
+        for (const z of zones) records.push(...await listDnsRecords(z.zoneId, z.apiToken));
 
         const cnames = records.filter(r =>
             r.type === 'CNAME' &&

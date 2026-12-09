@@ -5,7 +5,7 @@
 // guarantee than the app-layer check in auth-gate-proxy.js, at the cost of
 // needing a Cloudflare API token with WAF edit permission.
 'use strict';
-const settingsStore = require('./settings-store');
+const domains = require('./domains');
 // Referenced as cloudflareApi.cfApiRequest(...) rather than destructured, so
 // tests can mock the method on the module object (t.mock.method) and have it
 // take effect here too.
@@ -32,8 +32,11 @@ function buildRulePayload(name, hostname, allowedCountries) {
 
 function formatWafError(res) {
   const errs = (res && res.errors) || [];
-  if (errs.some(e => e.code === 10000 || /authentication|permission/i.test(e.message || ''))) {
-    return 'Cloudflare API token is missing the "Zone > Firewall Services > Edit" (WAF) permission for this zone — check Zone Resources on the token.';
+  const isAuthError = errs.some(e => e.code === 10000 || /authentication/i.test(e.message || ''));
+  if (isAuthError || errs.some(e => /permission/i.test(e.message || ''))) {
+    // Code 10000 "Authentication error" is ambiguous: wrong/expired/revoked token OR missing scope.
+    const maybeBadToken = isAuthError ? 'the token may be invalid, expired or revoked, or ' : '';
+    return `Cloudflare rejected the API token: ${maybeBadToken}it is missing the "Zone > Firewall Services > Edit" (WAF) permission for this zone — check the token and its Zone Resources.`;
   }
   if (errs.length) return errs.map(e => e.message).join('; ');
   return 'Unknown Cloudflare API error';
@@ -49,10 +52,12 @@ async function getCustomRuleset(zoneId, apiToken) {
 // longer present in the ruleset), otherwise updates it in place — same
 // ruleId either way lets a later removeCountryRule() find it again.
 async function upsertCountryRule(name, hostname, allowedCountries, existingRuleId) {
-  const apiToken = settingsStore.getCloudflareToken();
-  const zoneId = settingsStore.getZoneId();
+  // The zone + token of the domain that owns `hostname` (its own token, else global).
+  const creds = domains.resolveCredentials(hostname);
+  if (creds.zoneInvalid) return { ok: false, error: domains.zoneInvalidMessage(creds, hostname) };
+  const { apiToken, zoneId } = creds;
   if (!apiToken || !zoneId) {
-    return { ok: false, error: 'Cloudflare API token or Zone ID is not set — configure it in Settings first.' };
+    return { ok: false, error: `Cloudflare API token or Zone ID is not set for ${hostname} — configure it in Settings (Cloudflare / Domains) first.` };
   }
 
   const { ruleset, error } = await getCustomRuleset(zoneId, apiToken);
@@ -77,12 +82,15 @@ async function upsertCountryRule(name, hostname, allowedCountries, existingRuleI
   return { ok: true, ruleId: rule.id };
 }
 
-async function removeCountryRule(ruleId) {
+// hostname = the gate's hostname, so the rule is removed from (and with the
+// token of) the zone it was created in. Omitted → legacy global token/zone.
+async function removeCountryRule(ruleId, hostname) {
   if (!ruleId) return { ok: true };
-  const apiToken = settingsStore.getCloudflareToken();
-  const zoneId = settingsStore.getZoneId();
+  const creds = domains.resolveCredentials(hostname || '');
+  if (creds.zoneInvalid) return { ok: false, error: domains.zoneInvalidMessage(creds, hostname) };
+  const { apiToken, zoneId } = creds;
   if (!apiToken || !zoneId) {
-    return { ok: false, error: 'Cloudflare API token or Zone ID is not set — configure it in Settings first.' };
+    return { ok: false, error: `Cloudflare API token or Zone ID is not set${hostname ? ` for ${hostname}` : ''} — configure it in Settings (Cloudflare / Domains) first.` };
   }
 
   const { ruleset, error } = await getCustomRuleset(zoneId, apiToken);

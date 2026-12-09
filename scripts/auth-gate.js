@@ -580,7 +580,7 @@ async function setCloudflareBlock(name, wantEnabled) {
 
   if (!wantEnabled) {
     if (!state.cfRuleId) return status(name);
-    const res = await cfRule.removeCountryRule(state.cfRuleId);
+    const res = await cfRule.removeCountryRule(state.cfRuleId, state.hostname);
     if (!res.ok) return { ...status(name), cfError: res.error };
     state.cfRuleId = null;
     writeState(name, state);

@@ -1,7 +1,6 @@
 try { require('dotenv').config(); } catch {}
 const { listDnsRecords, deleteDnsRecord } = require('./cloudflare-api');
-const { loadDomains } = require('./domains');
-const settingsStore = require('./settings-store');
+const { listZoneCredentials } = require('./domains');
 const ui = require('./ui-helper');
 const readline = require('readline');
 
@@ -24,16 +23,15 @@ function question(query) {
 async function main() {
     ui.warningHeader('Cleanup CNAMEs', 'Delete ALL Tunnel CNAME records');
 
-    const apiToken = settingsStore.getCloudflareToken();
+    // Zones from domains.config.json, each with its own token (else the global
+    // one); legacy installs fall back to the settings.json/.env ZONE_ID.
+    const allZones = listZoneCredentials();
+    const zones = allZones.filter(z => z.apiToken);
+    for (const z of allZones.filter(z => !z.apiToken)) {
+        ui.warning(`Skipping ${z.domain}: no Cloudflare API token (set one for the domain or globally)`);
+    }
 
-    // Build list of zones from domains.config.json; fallback to settings.json/.env ZONE_ID
-    const configuredDomains = loadDomains();
-    const fallbackZoneId = settingsStore.getZoneId();
-    const zones = configuredDomains.length
-      ? configuredDomains.map(d => ({ domain: d.domain, zoneId: d.zoneId }))
-      : fallbackZoneId ? [{ domain: 'default', zoneId: fallbackZoneId }] : [];
-
-    if (!apiToken || zones.length === 0) {
+    if (zones.length === 0) {
         ui.error('Missing Cloudflare configuration');
         console.log(`  ${ui.c.dim}Set the API token in Settings (or .env) and configure domains.config.json${ui.c.reset}`);
         process.exit(1);
@@ -44,8 +42,8 @@ async function main() {
     try {
         const allRecords = [];
         for (const z of zones) {
-          const recs = await listDnsRecords(z.zoneId, apiToken);
-          allRecords.push(...recs.map(r => ({ ...r, _zoneId: z.zoneId })));
+          const recs = await listDnsRecords(z.zoneId, z.apiToken);
+          allRecords.push(...recs.map(r => ({ ...r, _zoneId: z.zoneId, _apiToken: z.apiToken })));
         }
         const records = allRecords;
 
@@ -97,7 +95,7 @@ async function main() {
 
         for (const record of cnames) {
             process.stdout.write(`  ${ui.c.dim}Deleting ${record.name}... ${ui.c.reset}`);
-            const success = await deleteDnsRecord(record._zoneId, record.id, apiToken);
+            const success = await deleteDnsRecord(record._zoneId, record.id, record._apiToken);
 
             if (success) {
                 console.log(`${ui.c.green}OK${ui.c.reset}`);

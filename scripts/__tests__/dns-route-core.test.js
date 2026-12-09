@@ -13,14 +13,14 @@ const path = require('path');
 function makeTempRoot() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-root-'));
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-  for (const f of ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js']) {
+  for (const f of ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js', 'tunnel-account.js']) {
     fs.copyFileSync(path.join(__dirname, '..', f), path.join(dir, 'scripts', f));
   }
   return dir;
 }
 
 function loadModule(root, dataDir) {
-  const files = ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js'];
+  const files = ['dns-route-core.js', 'domains.js', 'settings-store.js', 'runtime.js', 'cloudflared-bin.js', 'cloudflare-api.js', 'tunnel-account.js'];
   for (const f of files) {
     delete require.cache[require.resolve(path.join(root, 'scripts', f))];
   }
@@ -42,12 +42,18 @@ function loadModule(root, dataDir) {
 // CLOUDFLARE_API_TOKEN/ZONE_ID are read lazily (at call time, not require
 // time) by settings-store.js, so — unlike TUNNEL_ROOT/TUNNEL_DATA_DIR above —
 // they must stay set for the duration of the test, not just during require().
+//
+// Never reaches a real Cloudflare account, whatever the cwd: (1) "unset" is
+// '' rather than deleted — cloudflare-api.js's require-time dotenv load (it
+// reads the cwd's .env, which on a dev machine holds a REAL token) never
+// overrides a variable that already exists; (2) https.request is stubbed to
+// throw, so any code path that did try to go out fails the test loudly.
 function withEnv(t, vars) {
+  t.mock.method(require('https'), 'request', () => { throw new Error('real network call attempted in a unit test'); });
   const prev = {};
   for (const k of Object.keys(vars)) {
     prev[k] = process.env[k];
-    if (vars[k] === undefined) delete process.env[k];
-    else process.env[k] = vars[k];
+    process.env[k] = vars[k] === undefined ? '' : vars[k];
   }
   t.after(() => {
     for (const k of Object.keys(prev)) {
@@ -69,8 +75,8 @@ test('routeDns(): creates a CNAME via the Cloudflare API in the hostname\'s own 
   withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123' });
   const { dnsRouteCore, domains } = loadModule(root, dataDir);
   domains.saveDomains([
-    { domain: 'first.com', zoneId: 'zone-first' },
-    { domain: 'second.com', zoneId: 'zone-second' }
+    { domain: 'first.com', zoneId: '7a62e3046b503228761338b5491195b4' },
+    { domain: 'second.com', zoneId: '132d975a89a8bb50c609837c9225fedc' }
   ]);
   const tunnelId = makeTunnel(dataDir, 'app-tunnel');
 
@@ -85,7 +91,7 @@ test('routeDns(): creates a CNAME via the Cloudflare API in the hostname\'s own 
 
   assert.equal(result.ok, true);
   assert.equal(result.method, 'api');
-  assert.deepEqual(calls, [{ zoneId: 'zone-second', hostname: 'app.second.com', tid: tunnelId, apiToken: 'tok-123' }]);
+  assert.deepEqual(calls, [{ zoneId: '132d975a89a8bb50c609837c9225fedc', hostname: 'app.second.com', tid: tunnelId, apiToken: 'tok-123' }]);
 });
 
 test('routeDns(): updates an existing tunnel CNAME (re-run / tunnel recreated with a new ID)', async (t) => {
@@ -93,7 +99,7 @@ test('routeDns(): updates an existing tunnel CNAME (re-run / tunnel recreated wi
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-data-'));
   withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123' });
   const { dnsRouteCore, domains } = loadModule(root, dataDir);
-  domains.saveDomains([{ domain: 'example.com', zoneId: 'zone-example' }]);
+  domains.saveDomains([{ domain: 'example.com', zoneId: '2878a0278a85325a16018e5453403c21' }]);
   makeTunnel(dataDir, 'app-tunnel');
 
   const result = await dnsRouteCore.routeDns('app-tunnel', 'app.example.com', {
@@ -110,7 +116,7 @@ test('routeDns(): a conflicting non-tunnel record surfaces as a failure, not a s
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-data-'));
   withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123' });
   const { dnsRouteCore, domains } = loadModule(root, dataDir);
-  domains.saveDomains([{ domain: 'example.com', zoneId: 'zone-example' }]);
+  domains.saveDomains([{ domain: 'example.com', zoneId: '2878a0278a85325a16018e5453403c21' }]);
   makeTunnel(dataDir, 'app-tunnel');
 
   const result = await dnsRouteCore.routeDns('app-tunnel', 'app.example.com', {
@@ -127,7 +133,7 @@ test('routeDns(): hostname on an undeclared domain fails instead of guessing a z
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-data-'));
   withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123' });
   const { dnsRouteCore, domains } = loadModule(root, dataDir);
-  domains.saveDomains([{ domain: 'first.com', zoneId: 'zone-first' }]);
+  domains.saveDomains([{ domain: 'first.com', zoneId: '7a62e3046b503228761338b5491195b4' }]);
   makeTunnel(dataDir, 'app-tunnel');
 
   let upsertCalled = false;
@@ -146,7 +152,7 @@ test('routeDns(): no API token configured falls back to the injected cloudflared
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-data-'));
   withEnv(t, { CLOUDFLARE_API_TOKEN: undefined, ZONE_ID: undefined });
   const { dnsRouteCore, domains } = loadModule(root, dataDir);
-  domains.saveDomains([{ domain: 'example.com', zoneId: 'zone-example' }]);
+  domains.saveDomains([{ domain: 'example.com', zoneId: '2878a0278a85325a16018e5453403c21' }]);
   makeTunnel(dataDir, 'app-tunnel');
 
   let cliCalled = false;
@@ -164,7 +170,7 @@ test('routeDns(): no API token configured falls back to the injected cloudflared
 test('routeDns(): legacy single-zone install (no domains.config.json) with a token still routes via the API', async (t) => {
   const root = makeTempRoot();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-data-'));
-  withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123', ZONE_ID: 'legacy-zone' });
+  withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123', ZONE_ID: '1168f2e5516ffc622a6d33edb7e95439' });
   const { dnsRouteCore } = loadModule(root, dataDir);
   makeTunnel(dataDir, 'app-tunnel');
 
@@ -175,7 +181,7 @@ test('routeDns(): legacy single-zone install (no domains.config.json) with a tok
   });
 
   assert.equal(result.ok, true);
-  assert.deepEqual(calls, [{ zoneId: 'legacy-zone', hostname: 'app.example.com' }]);
+  assert.deepEqual(calls, [{ zoneId: '1168f2e5516ffc622a6d33edb7e95439', hostname: 'app.example.com' }]);
 });
 
 test('routeDns(): reads tunnelId from config.yml when not passed explicitly', async (t) => {
@@ -183,7 +189,7 @@ test('routeDns(): reads tunnelId from config.yml when not passed explicitly', as
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dns-route-core-test-data-'));
   withEnv(t, { CLOUDFLARE_API_TOKEN: 'tok-123' });
   const { dnsRouteCore, domains } = loadModule(root, dataDir);
-  domains.saveDomains([{ domain: 'example.com', zoneId: 'zone-example' }]);
+  domains.saveDomains([{ domain: 'example.com', zoneId: '2878a0278a85325a16018e5453403c21' }]);
   const tunnelId = makeTunnel(dataDir, 'app-tunnel', 'ffffffff-1111-2222-3333-444444444444');
 
   const calls = [];

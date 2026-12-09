@@ -1,7 +1,13 @@
 try { require('dotenv').config(); } catch {}
 const https = require('https');
-const { getZoneIdForHostname, loadDomains } = require('./domains');
-const settingsStore = require('./settings-store');
+const domains = require('./domains');
+
+// Ids (zone/record/account/tunnel) are interpolated into api.cloudflare.com
+// URL paths with a bearer token attached, so anything that could change the
+// endpoint ("/", "..", "?", "#", whitespace) is refused before a request is made.
+const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+const isSafeId = v => typeof v === 'string' && SAFE_ID.test(v);
+const SAFE_API_PATH = /^\/client\/v4\/[A-Za-z0-9_\/-]*(\?[A-Za-z0-9_=&%.\-]*)?$/;
 
 /**
  * ลบ DNS Record ผ่าน Cloudflare API
@@ -11,6 +17,10 @@ const settingsStore = require('./settings-store');
  * @returns {Promise<boolean>}
  */
 async function deleteDnsRecord(zoneId, recordId, apiToken) {
+  if (!isSafeId(zoneId) || !isSafeId(recordId)) {
+    console.error('Refusing Cloudflare request: malformed zone/record id');
+    return false;
+  }
   return new Promise((resolve, reject) => {
     const options = {
       hostname: 'api.cloudflare.com',
@@ -61,6 +71,10 @@ async function deleteDnsRecord(zoneId, recordId, apiToken) {
  * @returns {Promise<Array>}
  */
 async function listDnsRecords(zoneId, apiToken, params = {}) {
+  if (!isSafeId(zoneId)) {
+    console.error('Refusing Cloudflare request: malformed zone id');
+    return [];
+  }
   return new Promise((resolve, reject) => {
     const qs = new URLSearchParams({ per_page: '100', ...params }).toString();
     const options = {
@@ -138,9 +152,12 @@ async function findTunnelCnameRecords(zoneId, apiToken, tunnelId = null, domain 
  * @returns {Promise<{success: boolean, deleted: number, records: Array}>}
  */
 async function deleteTunnelCnames(tunnelId = null, domain = null, zoneIdOverride = null) {
-  const apiToken = settingsStore.getCloudflareToken();
-  // resolve zoneId: explicit override > domain lookup > settings.json/.env fallback
-  const zoneId = zoneIdOverride || (domain ? getZoneIdForHostname(domain) : null) || settingsStore.getZoneId();
+  // Token + zone come from the domain that owns the zone (its own token, else
+  // the global one) — resolved per call, never cached.
+  const creds = zoneIdOverride
+    ? domains.resolveCredentialsForZone(zoneIdOverride)
+    : domains.resolveCredentials(domain || '');
+  const { apiToken, zoneId } = creds;
 
   if (!apiToken || !zoneId) {
     console.error('❌ ไม่พบ CLOUDFLARE_API_TOKEN หรือ ZONE_ID ใน .env file');
@@ -177,6 +194,10 @@ async function deleteTunnelCnames(tunnelId = null, domain = null, zoneIdOverride
  */
 function cfApiRequest(method, urlPath, apiToken, body) {
   return new Promise((resolve, reject) => {
+    if (!SAFE_API_PATH.test(urlPath) || urlPath.split('?')[0].split('/').some(seg => seg === '.' || seg === '..')) {
+      reject(new Error('Refusing Cloudflare request: malformed API path'));
+      return;
+    }
     const data = body ? JSON.stringify(body) : undefined;
     const options = {
       hostname: 'api.cloudflare.com',
@@ -201,10 +222,21 @@ function cfApiRequest(method, urlPath, apiToken, body) {
   });
 }
 
-function formatCfErrors(res) {
+function formatCfErrors(res, scope = 'zone') {
   const errs = (res && res.errors) || [];
-  if (errs.some(e => e.code === 9109 || /permission/i.test(e.message || ''))) {
-    return 'Cloudflare API token is missing the "Zone > DNS > Edit" permission for this zone — check Zone Resources on the token (needs to cover this zone or be set to All zones).';
+  const isAuthError = errs.some(e => e.code === 10000 || /authentication/i.test(e.message || ''));
+  const isPermError = errs.some(e => e.code === 9109 || /permission/i.test(e.message || ''));
+  if (isAuthError || isPermError) {
+    // Code 10000 "Authentication error" is ambiguous: Cloudflare returns it both
+    // for a wrong/expired/revoked token and for a token without the needed scope.
+    const maybeBadToken = isAuthError ? 'the token may be invalid, expired or revoked, or ' : '';
+    if (scope === 'tunnel') {
+      return `Cloudflare rejected the API token: ${maybeBadToken}it is missing the "Account > Cloudflare Tunnel > Edit" permission for this account — check the token and its Account Resources (must cover this account).`;
+    }
+    if (scope === 'zone-read') {
+      return `Cloudflare rejected the API token: ${maybeBadToken}it cannot read this zone — check the token and its Zone Resources (needs "Zone > Zone > Read" / "Zone > DNS > Edit" covering this zone).`;
+    }
+    return `Cloudflare rejected the API token: ${maybeBadToken}it is missing the "Zone > DNS > Edit" permission for this zone — check the token and its Zone Resources (must cover this zone or be set to All zones).`;
   }
   if (errs.length) return errs.map(e => e.message).join('; ');
   return 'Unknown Cloudflare API error';
@@ -228,6 +260,7 @@ function formatCfErrors(res) {
 async function upsertTunnelCname(zoneId, hostname, tunnelId, apiToken, options = {}) {
   const overwrite = options.overwrite !== false;
   const target = `${tunnelId}.cfargotunnel.com`;
+  if (!isSafeId(zoneId)) return { ok: false, error: 'Refusing Cloudflare request: malformed zone id' };
 
   let existing;
   try {

@@ -7,8 +7,8 @@
 const fs = require('fs');
 const path = require('path');
 const domains = require('./domains');
-const settingsStore = require('./settings-store');
 const cloudflareApi = require('./cloudflare-api');
+const tunnelAccount = require('./tunnel-account');
 
 function readTunnelId(configPath) {
   const cfg = fs.readFileSync(configPath, 'utf8');
@@ -28,6 +28,7 @@ function readTunnelId(configPath) {
  * @param {string} opts.tunnelsDir - TUNNELS_DIR, injected so tests use a temp dir
  * @param {string} [opts.tunnelId] - skip reading config.yml when already known (setup-tunnel.js has it in memory)
  * @param {(zoneId: string, hostname: string, tunnelId: string, apiToken: string) => Promise<{ok:boolean, action?:string, error?:string}>} [opts.upsertTunnelCname] - defaults to cloudflare-api's real implementation; override in tests
+ * @param {Function} [opts.cfRequest] - Cloudflare API request fn for the same-account guard; defaults to the real one, override in tests
  * @param {() => (string|Promise<string>)} [opts.runCloudflaredRouteDns] - invokes `cloudflared tunnel route dns <tunnelName> <hostname>` however the caller wants (execFileSync with a binary path, execSync with a docker-wrapped command, etc), returning stdout. Omit when no cloudflared fallback is available. Errors should carry .stdout/.stderr/.message like execFileSync/execSync throw.
  * @returns {Promise<{ok: boolean, message: string, method?: 'api'|'cloudflared-cli'}>}
  */
@@ -48,23 +49,31 @@ async function routeDns(tunnelName, hostname, opts) {
   }
 
   const configuredDomains = domains.loadDomains();
-  const { zoneId, domain } = domains.resolveZone(hostname);
+  // Token + zone of the domain that owns this hostname (its own token, else
+  // the global one) — never the global token for a domain that has its own.
+  const creds = domains.resolveCredentials(hostname);
+  const { zoneId, domain, apiToken } = creds;
 
+  if (creds.zoneInvalid) {
+    return { ok: false, message: domains.zoneInvalidMessage(creds, hostname) };
+  }
   if (configuredDomains.length > 0 && !zoneId) {
     return { ok: false, message: `domain สำหรับ "${hostname}" ยังไม่ได้เพิ่มใน Settings › Domains` };
   }
 
-  const apiToken = settingsStore.getCloudflareToken();
-
   if (zoneId && apiToken) {
+    // CNAME → <tunnel>.cfargotunnel.com only works inside the tunnel's own account.
+    const mismatch = await tunnelAccount.accountMismatchError(path.join(tunnelsDir, tunnelName), tunnelId, hostname, creds, opts.cfRequest);
+    if (mismatch) return { ok: false, message: mismatch };
+
     let result;
     try {
       result = await upsertTunnelCname(zoneId, hostname, tunnelId, apiToken);
     } catch (e) {
-      return { ok: false, message: `Failed to route DNS for ${hostname} in zone ${domain || zoneId}: ${e.message}` };
+      return { ok: false, message: `Failed to route DNS for ${hostname} in zone ${domain || zoneId} (${creds.tokenSource} token): ${e.message}` };
     }
     if (!result.ok) {
-      return { ok: false, message: `Failed to route DNS for ${hostname} in zone ${domain || zoneId}: ${result.error}` };
+      return { ok: false, message: `Failed to route DNS for ${hostname} in zone ${domain || zoneId} (${creds.tokenSource} token): ${result.error}` };
     }
     return { ok: true, method: 'api', message: `Routed ${hostname} -> zone ${domain || zoneId} (${result.action}, via Cloudflare API)` };
   }

@@ -351,11 +351,12 @@ async function main() {
       try {
         // ลบแต่ละ domain ทีละตัว
         const { deleteDnsRecord, listDnsRecords } = require('./cloudflare-api');
-        const settingsStore = require('./settings-store');
         const domains = require('./domains');
-        const apiToken = settingsStore.getCloudflareToken();
+        // Token is resolved per hostname below (a domain may have its own);
+        // this only decides whether ANY hostname can be handled via the API.
+        const tokenFor = d => domains.resolveCredentials(d).apiToken;
 
-        if (!apiToken) {
+        if (!domainsToDelete.some(tokenFor)) {
           ui.warning('Missing Cloudflare API token');
           ui.tip('Set it in Settings (or .env) to enable automatic CNAME deletion');
           console.log('');
@@ -374,13 +375,26 @@ async function main() {
           const recordsByZone = new Map();
 
           for (const domain of domainsToDelete) {
-            const { zoneId } = domains.resolveZone(domain);
+            const creds = domains.resolveCredentials(domain);
+            const { zoneId, apiToken } = creds;
+            if (creds.zoneInvalid) {
+              const msg = domains.zoneInvalidMessage(creds, domain);
+              ui.subStep(msg, 'error');
+              errors.push(`Could not delete CNAME for ${domain}: ${msg}`);
+              continue;
+            }
             if (!zoneId) {
               ui.subStep(`Could not resolve Cloudflare zone for: ${domain}`, 'error');
               errors.push(`Could not resolve zone for ${domain} (add it in Settings › Domains)`);
               continue;
             }
+            if (!apiToken) {
+              ui.subStep(`No Cloudflare API token for: ${domain}`, 'error');
+              errors.push(`Could not delete CNAME for ${domain} (no API token for its domain)`);
+              continue;
+            }
             if (!recordsByZone.has(zoneId)) {
+              // zone ids are unique, so one zone always maps to one token
               recordsByZone.set(zoneId, await listDnsRecords(zoneId, apiToken));
             }
             const allRecords = recordsByZone.get(zoneId);
@@ -422,9 +436,32 @@ async function main() {
   ui.step(4, 5, `${ui.icons.cloud} Deleting Tunnel from Cloudflare...`);
   if (tunnelId) {
     let deleted = false;
+    let apiBlocked = false; // API delete failed and the CLI can't reach that tunnel's account
+
+    // Tunnel created via API in a domain's own Cloudflare account → delete it
+    // there with that domain's token (cloudflared's cert.pem is another account).
+    try {
+      const tunnelAccount = require('./tunnel-account');
+      const cfgFile = path.join(TUNNELS_DIR, tunnelName, 'config.yml');
+      const cfgHosts = fs.existsSync(cfgFile)
+        ? [...fs.readFileSync(cfgFile, 'utf8').matchAll(/hostname:\s*(\S+)/g)].map(m => m[1])
+        : [];
+      const viaApi = await tunnelAccount.deleteTunnelForHostnames(path.join(TUNNELS_DIR, tunnelName), tunnelId, cfgHosts);
+      if (viaApi && viaApi.ok) deleted = true;
+      else if (viaApi && viaApi.fallbackToCli) ui.warning(`Cloudflare API tunnel delete failed (${viaApi.error}) — trying cloudflared (same account as cert.pem)`);
+      else if (viaApi) {
+        // Same rule as delete-tunnel.js: the CLI can't reach a tunnel in another
+        // account, so report the real error instead of a misleading CLI failure.
+        apiBlocked = true;
+        ui.warning(`Cloudflare API tunnel delete failed: ${viaApi.error}`);
+        errors.push(`Cloudflare API tunnel delete failed: ${viaApi.error}`);
+      }
+    } catch (e) {
+      ui.warning(`Cloudflare API tunnel delete failed (falling back to cloudflared): ${e.message}`);
+    }
 
     // ลองวิธีที่ 1: ใช้ tunnel ID + force flag
-    try {
+    if (!deleted && !apiBlocked) try {
       execSync(`cloudflared tunnel delete -f ${tunnelId}`, {
         stdio: 'pipe',
         encoding: 'utf8',

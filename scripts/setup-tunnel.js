@@ -7,6 +7,8 @@ const readline = require('readline');
 const { TUNNELS_DIR, getEffectiveMode, generateLaunchers, nativeStart, getRuntimeDir } = require('./runtime');
 const { findCloudflared, ensureCloudflared } = require('./cloudflared-bin');
 const { routeDns } = require('./dns-route-core');
+const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
+let createdViaApi = null; // set while an API-created tunnel has no local config yet (see main().catch)
 
 if (process.env.CI === '1' || !process.stdin.isTTY) {
   console.error('interactive mode required, run from terminal');
@@ -130,7 +132,22 @@ async function main() {
   // Create tunnel
   ui.step(1, 7, `${ui.icons.cloud} Creating Cloudflare Tunnel...`);
   const cmd = await resolveCloudflaredCommand(mode);
-  const createOutput = exec(`${cmd} tunnel create ${tunnelName}`, 'Create tunnel', true);
+  // A domain with its own Cloudflare token may be in another account than
+  // cert.pem's: create the tunnel there via the API (writes its credentials
+  // file). Otherwise use the cloudflared CLI as before.
+  // Credentials file mode: native 0600 (holds TunnelSecret), docker 0644 (container user 0:0 reads the bind mount).
+  const apiCreate = await createTunnelForHostname(tunnelName, domain, path.join(TUNNELS_DIR, folderName), { credMode: mode === 'docker' ? 0o644 : 0o600 });
+  if (!apiCreate.ok) {
+    ui.error(`Failed to create tunnel: ${apiCreate.error}`);
+    rl.close();
+    return;
+  }
+  // Rolled back by main().catch below if a local step throws before DNS setup,
+  // so the tunnel isn't orphaned in the domain's Cloudflare account.
+  if (apiCreate.via === 'api') createdViaApi = apiCreate;
+  const createOutput = apiCreate.via === 'api'
+    ? `Created tunnel ${tunnelName} with id ${apiCreate.tunnelId}`
+    : exec(`${cmd} tunnel create ${tunnelName}`, 'Create tunnel', true);
   if (!createOutput) {
     ui.error('Failed to create tunnel');
     rl.close();
@@ -176,7 +193,9 @@ async function main() {
   const credentialFile = `${tunnelId}.json`;
   const credentialPath = path.join(cloudflaredHome, credentialFile);
 
-  if (fs.existsSync(credentialPath)) {
+  if (apiCreate.via === 'api') {
+    ui.subStep(`Written: ${credentialFile} (domain's own Cloudflare account)`, 'success');
+  } else if (fs.existsSync(credentialPath)) {
     fs.copyFileSync(
       credentialPath,
       path.join(configDir, credentialFile)
@@ -209,6 +228,7 @@ async function main() {
   // Copy cert.pem
   ui.step(4, 7, `${ui.icons.lock} Copying cert.pem...`);
   try {
+    if (apiCreate.via === 'api') throw new Error('API-created tunnel — cert.pem belongs to another account');
     fs.copyFileSync(
       path.join(cloudflaredHome, 'cert.pem'),
       path.join(configDir, 'cert.pem')
@@ -242,6 +262,8 @@ ingress:
   fs.writeFileSync(path.join(configDir, 'config.yml'), configContent);
   ui.subStep('Created: config.yml', 'success');
   console.log(`   ${ui.c.dim}Runtime mode: ${mode}${ui.c.reset}`);
+
+  createdViaApi = null; // local files are in place — from here on the tunnel is kept even if a later step fails
 
   // Setup DNS — routes via the Cloudflare API into the zone that actually
   // owns `domain` (Settings › Domains) when a token is configured; falls
@@ -389,8 +411,12 @@ services:
   rl.close();
 }
 
-main().catch(error => {
+main().catch(async error => {
   ui.error(`Error: ${error.message}`);
+  if (createdViaApi) {
+    const rb = await createdViaApi.rollback();
+    ui.warning(describeRollback(createdViaApi, rb));
+  }
   rl.close();
   process.exit(1);
 });

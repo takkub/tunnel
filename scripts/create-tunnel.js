@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const { TUNNELS_DIR, getEffectiveMode, generateLaunchers } = require('./runtime');
 const { findCloudflared } = require('./cloudflared-bin');
+const { createTunnelForHostname, describeRollback } = require('./tunnel-account');
 
 const [tunnelName, hostname, port] = process.argv.slice(2);
 
@@ -30,7 +31,26 @@ function parseTunnelId(output) {
   return null;
 }
 
+(async () => {
+let viaApi = null;
 try {
+  const configDir = path.join(TUNNELS_DIR, tunnelName);
+
+  // A domain with its own Cloudflare token may live in another account than
+  // cert.pem's — create the tunnel there via the API (the CNAME only works
+  // inside the tunnel's own account). No own token → cloudflared CLI, as before.
+  // Credentials file mode: native 0600 (holds TunnelSecret); docker 0644 — the
+  // container (user 0:0) reads it through the bind mount, as before.
+  viaApi = await createTunnelForHostname(tunnelName, hostname, configDir, { credMode: mode === 'docker' ? 0o644 : 0o600 });
+  if (!viaApi.ok) {
+    process.stderr.write(`Error: ${viaApi.error}\n`);
+    process.exit(1);
+  }
+
+  let tunnelId;
+  if (viaApi.via === 'api') {
+    tunnelId = viaApi.tunnelId;
+  } else {
   const bin = findCloudflared();
   if (!bin) throw new Error('cloudflared not found. Run "npm run login" first to download it.');
 
@@ -44,18 +64,19 @@ try {
     if (!out) throw e;
   }
 
-  const tunnelId = parseTunnelId(out);
+  tunnelId = parseTunnelId(out);
   if (!tunnelId) {
     process.stderr.write(`Could not extract tunnel ID from output:\n${out}\n`);
     process.exit(1);
   }
+  }
 
-  const configDir = path.join(TUNNELS_DIR, tunnelName);
   fs.mkdirSync(configDir, { recursive: true });
 
-  // cert.pem from ~/.cloudflared
+  // cert.pem from ~/.cloudflared (CLI-created tunnels only — API-created ones
+  // are in another account and manage nothing through cert.pem)
   const certSrc = path.join(cloudflaredHome, 'cert.pem');
-  if (fs.existsSync(certSrc)) {
+  if (viaApi.via === 'cli' && fs.existsSync(certSrc)) {
     const certDest = path.join(configDir, 'cert.pem');
     fs.copyFileSync(certSrc, certDest);
     try { fs.chmodSync(certDest, 0o644); } catch {}
@@ -65,7 +86,9 @@ try {
   const credFile = `${tunnelId}.json`;
   const credSrc = path.join(cloudflaredHome, credFile);
   let credDest = null;
-  if (fs.existsSync(credSrc)) {
+  if (viaApi.via === 'api') {
+    credDest = viaApi.credFile;
+  } else if (fs.existsSync(credSrc)) {
     credDest = path.join(configDir, credFile);
     fs.copyFileSync(credSrc, credDest);
     try { fs.chmodSync(credDest, 0o644); } catch {}
@@ -117,6 +140,14 @@ services:
 
   process.stdout.write(`CREATED:${tunnelId}\n`);
 } catch (err) {
-  process.stderr.write(`Error: ${err.message}\n`);
+  let message = err.message;
+  // A tunnel already created in the domain's Cloudflare account must not be
+  // left behind when a later local step (config.yml, launchers…) fails.
+  if (viaApi && viaApi.via === 'api') {
+    const rb = await viaApi.rollback();
+    message += ` — ${describeRollback(viaApi, rb)}`;
+  }
+  process.stderr.write(`Error: ${message}\n`);
   process.exit(1);
 }
+})();

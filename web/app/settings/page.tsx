@@ -9,7 +9,7 @@ import R2UsageCard from '@/components/R2UsageCard'
 import Masonry from '@/components/Masonry'
 
 type RuntimeMode = 'auto' | 'docker' | 'native'
-interface DomainEntry { domain: string; zoneId: string }
+interface DomainEntry { domain: string; zoneId: string; apiTokenSet?: boolean; apiTokenMasked?: string | null }
 
 type UpdateState = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
 interface UpdateStatus {
@@ -358,8 +358,61 @@ export default function SettingsPage() {
   const [domainsLoading, setDomainsLoading] = useState(true)
   const [domainInput, setDomainInput] = useState('')
   const [domainZoneInput, setDomainZoneInput] = useState('')
+  const [domainTokenInput, setDomainTokenInput] = useState('')
   const [addingDomain, setAddingDomain] = useState(false)
   const [deletingDomain, setDeletingDomain] = useState<string | null>(null)
+  // per-domain token edit/verify
+  const [editingDomainToken, setEditingDomainToken] = useState<string | null>(null)
+  const [editTokenInput, setEditTokenInput] = useState('')
+  const [savingDomainToken, setSavingDomainToken] = useState<string | null>(null)
+  const [verifyingDomain, setVerifyingDomain] = useState<string | null>(null)
+  const [domainVerify, setDomainVerify] = useState<Record<string, { ok: boolean; msg: string }>>({})
+
+  // apiToken: undefined = leave as is, '' = clear (use global token), string = set/replace
+  const postDomain = async (domain: string, zoneId: string, apiToken?: string) => {
+    const body: { domain: string; zoneId: string; apiToken?: string } = { domain, zoneId }
+    if (apiToken !== undefined) body.apiToken = apiToken
+    return fetch('/api/settings/domains', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  const handleSaveDomainToken = async (d: DomainEntry, apiToken: string) => {
+    setSavingDomainToken(d.domain)
+    try {
+      const res = await postDomain(d.domain, d.zoneId, apiToken)
+      if (res.ok) {
+        setEditingDomainToken(null)
+        setEditTokenInput('')
+        setDomainVerify(prev => { const n = { ...prev }; delete n[d.domain]; return n })
+        showToast(apiToken ? 'บันทึก token ของ domain แล้ว' : 'ล้าง token แล้ว — ใช้ token กลาง', 'success')
+        fetchDomains()
+      } else {
+        const data = await res.json().catch(() => ({}))
+        showToast(data.error ?? 'เกิดข้อผิดพลาด', 'error')
+      }
+    } catch { showToast('ไม่สามารถบันทึกได้', 'error') }
+    finally { setSavingDomainToken(null) }
+  }
+
+  const handleVerifyDomain = async (domain: string) => {
+    setVerifyingDomain(domain)
+    try {
+      const res = await fetch('/api/settings/cloudflare/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain }),
+      })
+      const data = await res.json().catch(() => ({}))
+      const result = data.valid
+        ? { ok: true, msg: `token ใช้ได้ — เห็น ${data.zones?.length ?? 0} zone` }
+        : { ok: false, msg: data.error ?? 'token ไม่ถูกต้อง' }
+      setDomainVerify(prev => ({ ...prev, [domain]: result }))
+    } catch { setDomainVerify(prev => ({ ...prev, [domain]: { ok: false, msg: 'ไม่สามารถตรวจสอบได้' } })) }
+    finally { setVerifyingDomain(null) }
+  }
 
   const fetchDomains = async () => {
     setDomainsLoading(true)
@@ -378,14 +431,11 @@ export default function SettingsPage() {
     if (!domainInput || !domainZoneInput) return
     setAddingDomain(true)
     try {
-      const res = await fetch('/api/settings/domains', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain: domainInput.trim(), zoneId: domainZoneInput.trim() }),
-      })
+      const res = await postDomain(domainInput.trim(), domainZoneInput.trim(), domainTokenInput.trim() || undefined)
       if (res.ok) {
         setDomainInput('')
         setDomainZoneInput('')
+        setDomainTokenInput('')
         showToast('เพิ่ม domain แล้ว', 'success')
         fetchDomains()
       } else {
@@ -575,19 +625,93 @@ export default function SettingsPage() {
         ) : (
           <ul className="space-y-2">
             {domains.map(d => (
-              <li key={d.domain} className="flex items-center justify-between gap-3 px-3 py-3 rounded-xl bg-zinc-900 border border-zinc-700">
-                <div className="min-w-0">
-                  <p className="text-sm text-zinc-100 font-mono truncate">{d.domain}</p>
-                  <p className="text-xs text-zinc-500 font-mono truncate">{d.zoneId}</p>
+              <li key={d.domain} className="px-3 py-3 rounded-xl bg-zinc-900 border border-zinc-700 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm text-zinc-100 font-mono truncate">{d.domain}</p>
+                    <p className="text-xs text-zinc-500 font-mono truncate">{d.zoneId}</p>
+                  </div>
+                  <button
+                    onClick={() => handleDeleteDomain(d.domain)}
+                    disabled={deletingDomain === d.domain}
+                    className="flex-shrink-0 w-8 h-8 rounded-lg bg-zinc-800 text-zinc-500 hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center text-sm transition-colors disabled:opacity-40"
+                    aria-label={`ลบ ${d.domain}`}
+                  >
+                    {deletingDomain === d.domain ? <span className="w-3 h-3 border border-zinc-500 border-t-zinc-300 rounded-full animate-spin" /> : '✕'}
+                  </button>
                 </div>
-                <button
-                  onClick={() => handleDeleteDomain(d.domain)}
-                  disabled={deletingDomain === d.domain}
-                  className="flex-shrink-0 w-8 h-8 rounded-lg bg-zinc-800 text-zinc-500 hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center text-sm transition-colors disabled:opacity-40"
-                  aria-label={`ลบ ${d.domain}`}
-                >
-                  {deletingDomain === d.domain ? <span className="w-3 h-3 border border-zinc-500 border-t-zinc-300 rounded-full animate-spin" /> : '✕'}
-                </button>
+
+                {editingDomainToken === d.domain ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      autoFocus
+                      autoComplete="off"
+                      placeholder={`วาง API Token ของ ${d.domain}`}
+                      aria-label={`API Token ของ ${d.domain}`}
+                      value={editTokenInput}
+                      onChange={e => setEditTokenInput(e.target.value)}
+                      className="flex-1 min-w-0 bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-orange-500/60 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveDomainToken(d, editTokenInput.trim())}
+                      disabled={!editTokenInput.trim() || savingDomainToken === d.domain}
+                      className="flex-shrink-0 px-3 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-white text-sm font-medium disabled:!bg-zinc-800 disabled:!text-zinc-600 disabled:cursor-not-allowed transition-colors"
+                    >
+                      บันทึก
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setEditingDomainToken(null); setEditTokenInput('') }}
+                      className="flex-shrink-0 px-3 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 text-sm font-medium transition-colors"
+                    >
+                      ยกเลิก
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {d.apiTokenSet ? (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-orange-500/10 border border-orange-500/30 text-xs text-orange-300 font-mono max-w-full flex-wrap">
+                        <span className="font-sans flex-shrink-0">token ของ domain</span>
+                        <span className="break-all">{d.apiTokenMasked ?? '••••••••'}</span>
+                      </span>
+                    ) : (
+                      <span className="px-2 py-1 rounded-lg bg-zinc-800 text-xs text-zinc-400">ใช้ token กลาง</span>
+                    )}
+                    <span className="flex items-center gap-1.5 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => handleVerifyDomain(d.domain)}
+                        disabled={verifyingDomain === d.domain}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors disabled:opacity-40 flex items-center gap-1.5"
+                      >
+                        {verifyingDomain === d.domain && <span className="w-3 h-3 border border-zinc-500 border-t-zinc-300 rounded-full animate-spin" />}
+                        ตรวจ token
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setEditingDomainToken(d.domain); setEditTokenInput('') }}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors"
+                      >
+                        {d.apiTokenSet ? 'เปลี่ยน' : 'ตั้ง token'}
+                      </button>
+                      {d.apiTokenSet && (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveDomainToken(d, '')}
+                          disabled={savingDomainToken === d.domain}
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-red-500/10 text-zinc-400 hover:text-red-400 text-xs font-medium transition-colors disabled:opacity-40"
+                        >
+                          ล้าง
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                )}
+                {domainVerify[d.domain] && (
+                  <p className={`text-xs ${domainVerify[d.domain].ok ? 'text-emerald-400' : 'text-red-400'}`}>{domainVerify[d.domain].msg}</p>
+                )}
               </li>
             ))}
           </ul>
@@ -610,6 +734,15 @@ export default function SettingsPage() {
             onChange={e => setDomainZoneInput(e.target.value)}
             className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-orange-500/60 transition-colors"
           />
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder="API Token ของ domain นี้ (ไม่บังคับ)"
+            aria-label="API Token ของ domain นี้"
+            value={domainTokenInput}
+            onChange={e => setDomainTokenInput(e.target.value)}
+            className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-4 py-3 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-orange-500/60 transition-colors"
+          />
           <button
             type="submit"
             disabled={addingDomain || !domainInput || !domainZoneInput}
@@ -618,7 +751,11 @@ export default function SettingsPage() {
             {addingDomain && <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
             เพิ่ม Domain
           </button>
-          <p className="text-xs text-zinc-500 pt-0.5">API token ต้องมีสิทธิ์ Zone › DNS › Edit ครอบ zone นี้ด้วย</p>
+          <div className="text-xs text-zinc-500 pt-0.5 space-y-1">
+            <p>ไม่ใส่ token = ใช้ API Token กลางจากการ์ด Cloudflare (ต้องมีสิทธิ์ Zone › DNS › Edit ครอบ zone นี้ด้วย)</p>
+            <p>token ของ domain ต้องมีสิทธิ์ Zone › DNS › Edit, Zone › Zone › Read และ Account › Cloudflare Tunnel › Edit (ใช้สร้าง/ลบ tunnel ใน account นั้น)</p>
+            <p>tunnel หนึ่งตัวใช้ hostname ข้าม Cloudflare account ไม่ได้</p>
+          </div>
         </form>
       </section>
 

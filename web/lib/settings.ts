@@ -34,14 +34,15 @@ function getCloudflareToken(): string | null {
 }
 
 function getZoneId(): string | null {
-  return readRaw().cloudflare?.zoneId || getEnvValue(TUNNEL_DATA_DIR, 'ZONE_ID') || null
+  // trimmed: a Zone ID with stray whitespace must not read back as malformed
+  return (readRaw().cloudflare?.zoneId || getEnvValue(TUNNEL_DATA_DIR, 'ZONE_ID') || '').trim() || null
 }
 
 function getZoneName(): string | null {
   return readRaw().cloudflare?.zoneName || null
 }
 
-function maskToken(token: string | null): string | null {
+export function maskToken(token: string | null): string | null {
   if (!token) return null
   if (token.length <= 4) return '*'.repeat(token.length)
   return '*'.repeat(token.length - 4) + token.slice(-4)
@@ -70,7 +71,7 @@ export function setCloudflareSettings(update: { apiToken?: string; zoneId?: stri
   }
   if (update.zoneId !== undefined) {
     if (!update.zoneId) delete cloudflare.zoneId
-    else cloudflare.zoneId = update.zoneId
+    else cloudflare.zoneId = update.zoneId.trim()
   }
   if (update.zoneName !== undefined) {
     if (!update.zoneName) delete cloudflare.zoneName

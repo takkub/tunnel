@@ -30,7 +30,9 @@ function getCloudflareToken() {
 
 function getZoneId() {
   const raw = readRaw();
-  return (raw.cloudflare && raw.cloudflare.zoneId) || process.env.ZONE_ID || null;
+  // trimmed: a Zone ID pasted with stray whitespace must not become "malformed" later
+  const v = (raw.cloudflare && raw.cloudflare.zoneId) || process.env.ZONE_ID;
+  return (typeof v === 'string' && v.trim()) || null;
 }
 
 // Shows only the last 4 characters so the UI can confirm a token is set
@@ -61,7 +63,7 @@ function setCloudflareSettings(update = {}) {
   }
   if (update.zoneId !== undefined) {
     if (!update.zoneId) delete cloudflare.zoneId;
-    else cloudflare.zoneId = update.zoneId;
+    else cloudflare.zoneId = String(update.zoneId).trim();
   }
   writeRaw({ ...raw, cloudflare });
   return getCloudflareSettings();
