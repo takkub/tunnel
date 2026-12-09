@@ -24,7 +24,7 @@ npm run release -- major   # 1.0.0 -> 2.0.0 (breaking change)
 
 ## CI (ทุก push/PR เข้า main)
 
-`.github/workflows/ci.yml` รัน `npm run verify` (typecheck ของ web + `node --test`) บน Node 20 — ไม่ build installer เพราะไม่ต้องรอ build เต็มทุก PR
+`.github/workflows/ci.yml` รัน `npm run verify` (typecheck ของ web + `node --test`) บน Node 24 (LTS Krypton, support ถึง 2028-04) — ไม่ build installer เพราะไม่ต้องรอ build เต็มทุก PR
 
 ## Windows installer / auto-update
 
