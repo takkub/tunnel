@@ -19,13 +19,33 @@ function childEnv() {
   }
 }
 
+// scripts/exit-marker.js emits this on stdout+stderr from the child's 'exit'
+// event (see that file for why). Matches "\n\x01TUNNEL_EXIT:<code>\n".
+const EXIT_MARKER = /\n\u0001TUNNEL_EXIT:(-?\d+)\n/
+
 export function runScript(scriptName: string, args: string[] = [], opts: { timeoutMs?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(TUNNEL_ROOT, 'scripts', scriptName)
-    const proc = spawn(NODE_BIN, [scriptPath, ...args], { cwd: TUNNEL_DATA_DIR, env: childEnv() })
+    const preload = UNDER_ELECTRON ? ['-r', path.join(TUNNEL_ROOT, 'scripts', 'exit-marker.js')] : []
+    const proc = spawn(NODE_BIN, [...preload, scriptPath, ...args], { cwd: TUNNEL_DATA_DIR, env: childEnv() })
     let out = ''
     let err = ''
     let timedOut = false
+    let settled = false
+    let outCode: number | null = null
+    let errSeen = false
+    const finish = (code: number | null) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (timedOut) { reject(new Error(`${scriptName} timed out after ${opts.timeoutMs}ms`)); return }
+      if (code === 0) resolve(out)
+      else reject(new Error(err || out || `Exit ${code}`))
+    }
+    // Resolve as soon as both streams carry the marker instead of waiting for
+    // 'close' (process teardown can lag the script by 5-60s on Windows).
+    const strip = (s: string) => s.replace(EXIT_MARKER, '')
+    const maybeDone = () => { if (outCode !== null && errSeen) finish(outCode) }
     // Last-resort safety net: every individual step inside these scripts is
     // meant to be bounded on its own (see delete-tunnel.js's DOCKER_TIMEOUT_MS
     // / CLOUDFLARED_TIMEOUT_MS), but this catches anything that isn't —
@@ -34,14 +54,17 @@ export function runScript(scriptName: string, args: string[] = [], opts: { timeo
     const timer = opts.timeoutMs
       ? setTimeout(() => { timedOut = true; proc.kill('SIGKILL') }, opts.timeoutMs)
       : null
-    proc.stdout.on('data', (d: Buffer) => { out += d.toString() })
-    proc.stderr.on('data', (d: Buffer) => { err += d.toString() })
-    proc.on('close', code => {
-      if (timer) clearTimeout(timer)
-      if (timedOut) { reject(new Error(`${scriptName} timed out after ${opts.timeoutMs}ms`)); return }
-      if (code === 0) resolve(out)
-      else reject(new Error(err || out || `Exit ${code}`))
+    proc.stdout.on('data', (d: Buffer) => {
+      out += d.toString()
+      const m = EXIT_MARKER.exec(out)
+      if (m) { outCode = Number(m[1]); out = strip(out); maybeDone() }
     })
+    proc.stderr.on('data', (d: Buffer) => {
+      err += d.toString()
+      if (EXIT_MARKER.test(err)) { errSeen = true; err = strip(err); maybeDone() }
+    })
+    // Fallback when no marker arrived (child killed, crashed, or run without the preload).
+    proc.on('close', code => finish(code))
   })
 }
 
