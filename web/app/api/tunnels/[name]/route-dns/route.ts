@@ -3,7 +3,8 @@ import { runScript } from '@/lib/scripts'
 
 export const dynamic = 'force-dynamic'
 
-export async function POST(req: Request, { params }: { params: { name: string } }) {
+export async function POST(req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
   let body: { hostname?: string }
   try {
     body = await req.json()
@@ -13,7 +14,7 @@ export async function POST(req: Request, { params }: { params: { name: string } 
   const { hostname } = body
   if (!hostname) return NextResponse.json({ error: 'hostname required' }, { status: 400 })
   try {
-    const output = await runScript('route-dns.js', [params.name, hostname])
+    const output = await runScript('route-dns.js', [name, hostname])
     return NextResponse.json({ message: `Route DNS ${hostname} แล้ว`, output })
   } catch (e) {
     console.error(e)

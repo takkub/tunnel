@@ -3,9 +3,10 @@ import { runScript } from '@/lib/scripts'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET(_req: Request, { params }: { params: { name: string } }) {
+export async function GET(_req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
   try {
-    const output = await runScript('tunnel-status.js', [params.name])
+    const output = await runScript('tunnel-status.js', [name])
     const data = JSON.parse(output)
     return NextResponse.json(data)
   } catch (e) {

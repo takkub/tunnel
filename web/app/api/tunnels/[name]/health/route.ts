@@ -8,15 +8,16 @@ export const dynamic = 'force-dynamic'
 
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/
 
-export async function GET(_req: Request, { params }: { params: { name: string } }) {
-  if (!params.name || !NAME_RE.test(params.name)) {
+export async function GET(_req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
+  if (!name || !NAME_RE.test(name)) {
     return NextResponse.json({ error: 'Invalid tunnel name' }, { status: 400 })
   }
-  if (!existsSync(path.join(TUNNELS_DIR, params.name))) {
-    return NextResponse.json({ error: `Tunnel '${params.name}' not found` }, { status: 404 })
+  if (!existsSync(path.join(TUNNELS_DIR, name))) {
+    return NextResponse.json({ error: `Tunnel '${name}' not found` }, { status: 404 })
   }
   try {
-    const output = await runScript('tunnel-health.js', [params.name, '--json'])
+    const output = await runScript('tunnel-health.js', [name, '--json'])
     return NextResponse.json(JSON.parse(output))
   } catch (e) {
     console.error(e)

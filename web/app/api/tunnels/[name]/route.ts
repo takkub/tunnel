@@ -11,16 +11,17 @@ export const dynamic = 'force-dynamic'
 // under this; it exists as a last-resort net, not the primary bound.
 const DELETE_TIMEOUT_MS = 90000
 
-export async function DELETE(_req: Request, { params }: { params: { name: string } }) {
-  const tunnelDir = path.join(TUNNELS_DIR, params.name)
+export async function DELETE(_req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
+  const tunnelDir = path.join(TUNNELS_DIR, name)
   if (!existsSync(tunnelDir)) {
-    return NextResponse.json({ error: `Tunnel '${params.name}' not found` }, { status: 404 })
+    return NextResponse.json({ error: `Tunnel '${name}' not found` }, { status: 404 })
   }
   try {
-    const output = await runScript('delete-tunnel.js', [params.name], { timeoutMs: DELETE_TIMEOUT_MS })
+    const output = await runScript('delete-tunnel.js', [name], { timeoutMs: DELETE_TIMEOUT_MS })
     const hadWarnings = /step\(s\) that did not fully succeed/.test(output)
     return NextResponse.json({
-      message: hadWarnings ? `ลบ ${params.name} แล้ว (มีบางขั้นตอนไม่สำเร็จ ดู log)` : `ลบ ${params.name} แล้ว`,
+      message: hadWarnings ? `ลบ ${name} แล้ว (มีบางขั้นตอนไม่สำเร็จ ดู log)` : `ลบ ${name} แล้ว`,
       output,
     })
   } catch (e) {

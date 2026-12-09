@@ -12,22 +12,24 @@ function badName(name: string) {
   return !name || !NAME_RE.test(name)
 }
 
-export async function GET(_req: Request, { params }: { params: { name: string } }) {
-  if (badName(params.name)) {
+export async function GET(_req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
+  if (badName(name)) {
     return NextResponse.json({ error: 'Invalid tunnel name' }, { status: 400 })
   }
-  if (!existsSync(path.join(TUNNELS_DIR, params.name))) {
-    return NextResponse.json({ error: `Tunnel '${params.name}' not found` }, { status: 404 })
+  if (!existsSync(path.join(TUNNELS_DIR, name))) {
+    return NextResponse.json({ error: `Tunnel '${name}' not found` }, { status: 404 })
   }
-  return NextResponse.json({ autostart: getAutostart(params.name) })
+  return NextResponse.json({ autostart: getAutostart(name) })
 }
 
-export async function PUT(req: Request, { params }: { params: { name: string } }) {
-  if (badName(params.name)) {
+export async function PUT(req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
+  if (badName(name)) {
     return NextResponse.json({ error: 'Invalid tunnel name' }, { status: 400 })
   }
-  if (!existsSync(path.join(TUNNELS_DIR, params.name))) {
-    return NextResponse.json({ error: `Tunnel '${params.name}' not found` }, { status: 404 })
+  if (!existsSync(path.join(TUNNELS_DIR, name))) {
+    return NextResponse.json({ error: `Tunnel '${name}' not found` }, { status: 404 })
   }
 
   let body: { autostart?: boolean }
@@ -41,5 +43,5 @@ export async function PUT(req: Request, { params }: { params: { name: string } }
     return NextResponse.json({ error: 'autostart (boolean) required' }, { status: 400 })
   }
 
-  return NextResponse.json({ autostart: setAutostart(params.name, body.autostart) })
+  return NextResponse.json({ autostart: setAutostart(name, body.autostart) })
 }
