@@ -12,17 +12,18 @@ function badName(name: string) {
   return !name || !NAME_RE.test(name)
 }
 
-export async function GET(req: Request, { params }: { params: { name: string } }) {
-  if (badName(params.name)) {
+export async function GET(req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
+  if (badName(name)) {
     return NextResponse.json({ error: 'Invalid tunnel name' }, { status: 400 })
   }
-  if (!existsSync(path.join(TUNNELS_DIR, params.name))) {
-    return NextResponse.json({ error: `Tunnel '${params.name}' not found` }, { status: 404 })
+  if (!existsSync(path.join(TUNNELS_DIR, name))) {
+    return NextResponse.json({ error: `Tunnel '${name}' not found` }, { status: 404 })
   }
   const linesParam = new URL(req.url).searchParams.get('lines')
   const lines = Math.min(Math.max(parseInt(linesParam || '200', 10) || 200, 1), 5000)
   try {
-    const output = await runScript('tunnel-health.js', [params.name, '--logs', `--lines=${lines}`, '--json'])
+    const output = await runScript('tunnel-health.js', [name, '--logs', `--lines=${lines}`, '--json'])
     return NextResponse.json(JSON.parse(output))
   } catch (e) {
     console.error(e)
@@ -30,15 +31,16 @@ export async function GET(req: Request, { params }: { params: { name: string } }
   }
 }
 
-export async function DELETE(_req: Request, { params }: { params: { name: string } }) {
-  if (badName(params.name)) {
+export async function DELETE(_req: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params
+  if (badName(name)) {
     return NextResponse.json({ error: 'Invalid tunnel name' }, { status: 400 })
   }
-  if (!existsSync(path.join(TUNNELS_DIR, params.name))) {
-    return NextResponse.json({ error: `Tunnel '${params.name}' not found` }, { status: 404 })
+  if (!existsSync(path.join(TUNNELS_DIR, name))) {
+    return NextResponse.json({ error: `Tunnel '${name}' not found` }, { status: 404 })
   }
   try {
-    const output = await runScript('tunnel-health.js', [params.name, '--clear-log', '--json'])
+    const output = await runScript('tunnel-health.js', [name, '--clear-log', '--json'])
     return NextResponse.json(JSON.parse(output))
   } catch (e) {
     console.error(e)

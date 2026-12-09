@@ -4,9 +4,9 @@ export const dynamic = 'force-dynamic'
 
 export async function GET(
   req: Request,
-  { params }: { params: { id: string } },
+  { params }: { params: Promise<{ id: string }> },
 ) {
-  const { id } = params
+  const { id } = await params
   if (!id) {
     return new Response('container id required', { status: 400 })
   }

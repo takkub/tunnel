@@ -23,9 +23,9 @@ function isSelfContainer(id: string, name: string): boolean {
 
 export async function POST(
   req: Request,
-  { params }: { params: { id: string } },
+  { params }: { params: Promise<{ id: string }> },
 ) {
-  const { id } = params
+  const { id } = await params
   if (!id) {
     return NextResponse.json({ error: 'container id required' }, { status: 400 })
   }
