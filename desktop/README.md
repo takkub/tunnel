@@ -85,11 +85,12 @@ creation) the same way the tray's Start/Stop All Tunnels actions shell out to
 notification elsewhere. The tray menu also has an **Autostart Tunnels Now**
 item to re-run it on demand.
 
-**macOS caveat:** `openAsHidden` and `wasOpenedAsHidden` are deprecated as of
-macOS 13 (Ventura) — Apple's replacement Login Items API doesn't expose a
-"launched hidden" signal the same way, so on macOS 13+ a login-item launch
-may briefly show the window before the app can react. `openAtLogin` itself
-still works as a per-user login item on an unsigned build.
+**macOS caveat:** Electron 44 removed `openAsHidden` / `wasOpenedAsHidden`
+(macOS 12 and below only; Electron 44+ needs macOS 13+). A login-item launch
+is detected via `wasOpenedAtLogin` instead, so the window may briefly show
+before the app can react. Electron documents that login items need a signed
++ notarized app to work reliably; this build is only ad-hoc signed, so
+`openAtLogin` on macOS is not verified here.
 
 ## Checking for updates
 
