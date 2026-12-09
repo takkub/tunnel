@@ -1,6 +1,6 @@
 const { execSync } = require('child_process');
 const path = require('path');
-const IMAGES = require('./images');
+const { IMAGES } = require('./runtime');
 const os = require('os');
 const fs = require('fs');
 const ui = require('./ui-helper');

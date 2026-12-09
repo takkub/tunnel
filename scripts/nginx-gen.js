@@ -1,7 +1,7 @@
 'use strict'
 const fs = require('fs')
 const path = require('path')
-const IMAGES = require('./images')
+const { IMAGES } = require('./runtime')
 
 const ROOT = path.resolve(__dirname, '..')
 const CONFIG_PATH = path.join(ROOT, 'nginx-sites.config.json')

@@ -1,11 +1,11 @@
 'use strict';
 // Guard for security iron rule A2: no floating image tags anywhere images are
-// referenced, and the hand-written files agree with scripts/images.js.
+// referenced, and the hand-written files agree with scripts/runtime.js.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const IMAGES = require('../images');
+const IMAGES = require('../runtime').IMAGES;
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');

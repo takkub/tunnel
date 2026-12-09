@@ -1,5 +1,5 @@
 const { execSync } = require('child_process');
-const IMAGES = require('./images');
+const { IMAGES } = require('./runtime');
 const ui = require('./ui-helper');
 const { TUNNELS_DIR } = require('./runtime');
 const { findCloudflared } = require('./cloudflared-bin');

@@ -6,7 +6,7 @@
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const IMAGES = require('./images');
+const { IMAGES } = require('./runtime');
 const {
   ROOT,
   TUNNELS_DIR: RUNTIME_TUNNELS_DIR,
