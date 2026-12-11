@@ -5,6 +5,7 @@ import Button from '@/components/Button'
 import Toast from '@/components/Toast'
 import CreateTunnelModal from '@/components/CreateTunnelModal'
 import type { TunnelHealth, TunnelHealthResponse } from '@/lib/health'
+import { useVisiblePolling } from '@/lib/useVisiblePolling'
 
 interface Tunnel {
   name: string // internal id (folder name) — used for every /api/tunnels/[name]/... call
@@ -58,17 +59,15 @@ export default function DashboardPage() {
     } catch { /* API not yet available */ }
   }
 
+  useVisiblePolling(fetchTunnels, 30000)
+  useVisiblePolling(fetchHealth, 10000)
+
   useEffect(() => {
-    fetchTunnels()
     fetchRuntime()
-    fetchHealth()
     if (new URLSearchParams(window.location.search).get('create') === '1') {
       setShowCreate(true)
       window.history.replaceState(null, '', '/')
     }
-    const interval = setInterval(fetchTunnels, 30000)
-    const healthInterval = setInterval(fetchHealth, 10000)
-    return () => { clearInterval(interval); clearInterval(healthInterval) }
   }, [])
 
   const showToast = (msg: string, type: 'success' | 'error' | 'warning' = 'success') => {

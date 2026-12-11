@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
+import { useVisiblePolling } from '@/lib/useVisiblePolling'
 
 interface UpdateStatus {
   state: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
@@ -12,30 +13,18 @@ interface UpdateStatus {
 // no-op elsewhere) — polls at 2s while a download is in progress, 60s otherwise.
 export function useUpdateStatus(enabled: boolean): UpdateStatus | null {
   const [status, setStatus] = useState<UpdateStatus | null>(null)
-  const stateRef = useRef<UpdateStatus['state'] | null>(null)
-  stateRef.current = status?.state ?? null
 
-  useEffect(() => {
-    if (!enabled) return
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    const tick = async () => {
-      try {
-        const res = await fetch('/api/desktop/update')
-        if (res.ok && !cancelled) setStatus(await res.json())
-        else if (!cancelled) setStatus(null)
-      } catch {
-        if (!cancelled) setStatus(null)
-      }
-      if (!cancelled) {
-        timer = setTimeout(tick, stateRef.current === 'downloading' ? 2000 : 60000)
-      }
+  const fetchStatus = async () => {
+    try {
+      const res = await fetch('/api/desktop/update')
+      setStatus(res.ok ? await res.json() : null)
+    } catch {
+      setStatus(null)
     }
-    tick()
+  }
 
-    return () => { cancelled = true; if (timer) clearTimeout(timer) }
-  }, [enabled])
+  const ms = status?.state === 'downloading' ? 2000 : 60000
+  useVisiblePolling(fetchStatus, enabled ? ms : null)
 
   return status
 }
