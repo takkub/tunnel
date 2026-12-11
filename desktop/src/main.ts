@@ -96,6 +96,8 @@ function createWindow(hidden: boolean) {
     minWidth: 960,
     minHeight: 640,
     show: !hidden,
+    // Without this a window that starts in the tray still reports itself visible, so the web UI keeps polling.
+    paintWhenInitiallyHidden: false,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: {
       contextIsolation: true,
