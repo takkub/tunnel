@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import ExposeOnlineForm from '@/components/ExposeOnlineForm'
 import SidebarUpdateBadge, { UpdateDot, useUpdateStatus } from '@/components/SidebarUpdateBadge'
+import { useVisiblePolling } from '@/lib/useVisiblePolling'
 
 interface WebStatus {
   port: number
@@ -114,11 +115,7 @@ function WebStatusBlock() {
       .catch(() => setFailed(true))
   }, [])
 
-  useEffect(() => {
-    fetchStatus()
-    const id = setInterval(fetchStatus, 15000)
-    return () => clearInterval(id)
-  }, [fetchStatus])
+  useVisiblePolling(fetchStatus, 15000)
 
   useEffect(() => {
     fetch('/api/settings')

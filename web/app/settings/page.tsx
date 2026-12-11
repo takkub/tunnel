@@ -7,6 +7,7 @@ import CopyButton from '@/components/CopyButton'
 import ExposeOnlineForm from '@/components/ExposeOnlineForm'
 import R2UsageCard from '@/components/R2UsageCard'
 import Masonry from '@/components/Masonry'
+import { useVisiblePolling } from '@/lib/useVisiblePolling'
 
 type RuntimeMode = 'auto' | 'docker' | 'native'
 interface DomainEntry { domain: string; zoneId: string; apiTokenSet?: boolean; apiTokenMasked?: string | null; invalid?: boolean; invalidReason?: string | null }
@@ -132,11 +133,7 @@ export default function SettingsPage() {
     } catch { /* web-status API not ready */ }
   }
 
-  useEffect(() => {
-    fetchWebStatus()
-    const id = setInterval(fetchWebStatus, 15000)
-    return () => clearInterval(id)
-  }, [])
+  useVisiblePolling(fetchWebStatus, 15000)
 
   const handleToggleTunnel = async () => {
     if (!webStatus?.publicTunnel) return
@@ -481,7 +478,6 @@ export default function SettingsPage() {
   // ---- Desktop app update ----
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const updatePollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const fetchUpdateStatus = async () => {
     try {
@@ -490,12 +486,7 @@ export default function SettingsPage() {
     } catch { /* desktop app not running this endpoint */ }
   }
 
-  useEffect(() => {
-    if (!settings?.runtime.desktopMode) return
-    fetchUpdateStatus()
-    updatePollRef.current = setInterval(fetchUpdateStatus, 2000)
-    return () => { if (updatePollRef.current) clearInterval(updatePollRef.current) }
-  }, [settings?.runtime.desktopMode])
+  useVisiblePolling(fetchUpdateStatus, settings?.runtime.desktopMode ? 2000 : null)
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true)

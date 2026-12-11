@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
+import { useVisiblePolling } from '@/lib/useVisiblePolling'
 
 interface Props {
   tunnelName: string // id, for API calls
@@ -33,13 +34,7 @@ export default function TunnelLogModal({ tunnelName, displayName, onClose }: Pro
     }
   }
 
-  useEffect(() => {
-    fetchLogs()
-    if (!autoRefresh) return
-    const interval = setInterval(fetchLogs, 5000)
-    return () => clearInterval(interval)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tunnelName, autoRefresh])
+  useVisiblePolling(fetchLogs, autoRefresh ? 5000 : null, tunnelName)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })

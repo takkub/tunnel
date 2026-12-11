@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import RefreshButton from '@/components/RefreshButton'
+import { useVisiblePolling } from '@/lib/useVisiblePolling'
 
 interface Container {
   id: string
@@ -117,7 +118,6 @@ export default function DockerPage() {
   const [logTarget, setLogTarget] = useState<Container | null>(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const fetchContainers = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
@@ -130,17 +130,11 @@ export default function DockerPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'โหลดข้อมูลล้มเหลว')
     } finally {
-      if (!silent) setLoading(false)
+      setLoading(false)
     }
   }, [])
 
-  useEffect(() => {
-    fetchContainers()
-    intervalRef.current = setInterval(() => fetchContainers(true), 5000)
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current)
-    }
-  }, [fetchContainers])
+  useVisiblePolling(() => fetchContainers(true), 5000)
 
   const handleAction = async (id: string, action: 'start' | 'stop' | 'restart') => {
     setActioning(`${id}:${action}`)
