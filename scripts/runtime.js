@@ -218,34 +218,116 @@ function getDockerContainerNames() {
 // Fetch all running cloudflared process pid+command lines at once — call once, reuse across tunnels.
 // pid is needed (not just cmdline) so a "foreign" process (see nativeRunningDetail) can actually be
 // killed — matching by cmdline alone isn't enough to act on it.
-function getCloudflaredProcesses() {
+// `ok` is false when the listing itself failed, so a failure is never cached as "nothing running".
+function scanCloudflaredProcesses() {
   try {
     if (process.platform === 'win32') {
       const r = spawnSync('powershell', [
         '-NoProfile', '-NonInteractive', '-Command',
-        "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'cloudflared.exe' } | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }",
-      ], { encoding: 'utf8', timeout: 10000 });
-      if (!r.stdout) return [];
-      return r.stdout.split('\n').filter(l => l.trim()).map(l => {
+        // -Filter runs inside WMI: about half the cost of piping every process through Where-Object.
+        "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }",
+      ], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+      const processes = (r.stdout || '').split('\n').filter(l => l.trim()).map(l => {
         const idx = l.indexOf('\t');
         const pid = parseInt(l.slice(0, idx), 10);
         return { pid: Number.isFinite(pid) ? pid : null, cmdline: l.slice(idx + 1).trim() };
       });
-    } else {
-      const r = spawnSync('ps', ['-eo', 'pid,args'], { encoding: 'utf8', timeout: 5000 });
-      if (!r.stdout) return [];
-      return r.stdout.split('\n')
-        .filter(l => l.includes('cloudflared'))
-        .map(l => {
-          const m = l.trim().match(/^(\d+)\s+(.*)$/);
-          if (!m) return null;
-          return { pid: parseInt(m[1], 10), cmdline: m[2] };
-        })
-        .filter(Boolean);
+      return { ok: r.status === 0, processes };
     }
+    const r = spawnSync('ps', ['-eo', 'pid,args'], { encoding: 'utf8', timeout: 5000 });
+    const processes = (r.stdout || '').split('\n')
+      .filter(l => l.includes('cloudflared'))
+      .map(l => {
+        const m = l.trim().match(/^(\d+)\s+(.*)$/);
+        if (!m) return null;
+        return { pid: parseInt(m[1], 10), cmdline: m[2] };
+      })
+      .filter(Boolean);
+    return { ok: r.status === 0, processes };
   } catch {
-    return [];
+    return { ok: false, processes: [] };
   }
+}
+
+// Always a live scan — use this before acting on a process (start/stop/restart/delete).
+function getCloudflaredProcesses() {
+  return scanCloudflaredProcesses().processes;
+}
+
+// Short-lived scan cache for read-only status paths. It is a file because every web API request
+// runs its script in a fresh node process, so memory is never shared between polls.
+const SCAN_CACHE_FILE = path.join(RUNTIME_DIR, 'cloudflared-scan.json');
+const SCAN_TTL_MS = 10000;
+const SCAN_LOCK_STALE_MS = 15000; // longer than the scan's own timeout
+
+// EPERM means the process exists but belongs to another user (e.g. a root-run cloudflared).
+function processExists(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+// Processes that exited since the scan are dropped, so a stop shows up immediately; only a
+// cloudflared started outside this app can lag by up to SCAN_TTL_MS (ours have a .pid file).
+function readScanCache() {
+  try {
+    const { at, processes } = JSON.parse(fs.readFileSync(SCAN_CACHE_FILE, 'utf8'));
+    const age = Date.now() - at;
+    if (age >= 0 && age < SCAN_TTL_MS) return processes.filter(p => processExists(p.pid));
+  } catch {} // missing or half-written — treat as a miss
+  return null;
+}
+
+// Command lines can carry secrets (`run --token ...`), so only the config path fragments that
+// nativeRunningDetail() matches on are written to disk.
+function writeScanCache(processes) {
+  const slim = processes
+    .map(p => ({
+      pid: p.pid,
+      cmdline: (p.cmdline.replace(/\\/g, '/').match(/tunnels\/[^/"]+\/config\.yml/g) || []).join(' '),
+    }))
+    .filter(p => p.pid && p.cmdline);
+  try { fs.writeFileSync(SCAN_CACHE_FILE, JSON.stringify({ at: Date.now(), processes: slim })); } catch {}
+}
+
+// For status display only — never to decide whether to start or kill something.
+function getCachedCloudflaredProcesses() {
+  const hit = readScanCache();
+  if (hit) return hit;
+
+  // One scanner at a time: requests arriving together wait for its result.
+  const lockFile = `${SCAN_CACHE_FILE}.lock`;
+  const deadline = Date.now() + SCAN_LOCK_STALE_MS;
+  let locked = false;
+  try { fs.mkdirSync(RUNTIME_DIR, { recursive: true }); } catch {}
+  while (!locked && Date.now() < deadline) {
+    try {
+      fs.closeSync(fs.openSync(lockFile, 'wx'));
+      locked = true;
+    } catch (e) {
+      // EPERM: Windows, lock still being deleted. Anything else: can't lock, just scan.
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') break;
+      try {
+        if (Date.now() - fs.statSync(lockFile).mtimeMs > SCAN_LOCK_STALE_MS) fs.unlinkSync(lockFile);
+      } catch {}
+      sleepSync(100);
+      const waited = readScanCache();
+      if (waited) return waited;
+    }
+  }
+  try {
+    const fresh = locked && readScanCache(); // written between our miss and taking the lock
+    if (fresh) return fresh;
+    const { ok, processes } = scanCloudflaredProcesses();
+    if (ok) writeScanCache(processes);
+    return processes;
+  } finally {
+    if (locked) { try { fs.unlinkSync(lockFile); } catch {} }
+  }
+}
+
+// Scans only if some tunnel actually needs it (no live .pid), and at most once per caller.
+function lazyCloudflaredProcesses() {
+  let processes;
+  return () => (processes ||= getCachedCloudflaredProcesses());
 }
 
 // Check if a tunnel is running natively, and whether it's a process this app is tracking
@@ -256,14 +338,16 @@ function getCloudflaredProcesses() {
 // restart them via the .pid file it doesn't have — callers that need to act on the process
 // (nativeStop, auth-gate's restart-on-toggle) need `pid` to do so; callers that only care about
 // its running/foreign booleans should use `nativeRunning()` below.
-// Pass the result of getCloudflaredProcesses() so we only spawn once per status cycle.
-function nativeRunningDetail(name, processes) {
+// Pass the result of getCloudflaredProcesses() so we only spawn once per status cycle, or
+// lazyCloudflaredProcesses() on read-only paths so a live .pid never costs a scan at all.
+function nativeRunningDetail(name, processList) {
   const pidFile = path.join(getRuntimeDir(name), '.pid');
   if (fs.existsSync(pidFile)) {
     const pid = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
     if (isAlive(pid)) return { running: true, pid, foreign: false };
     // stale .pid — fall through to process scan
   }
+  const processes = typeof processList === 'function' ? processList() : processList;
   if (!processes || !processes.length) return { running: false, pid: null, foreign: false };
   // Normalize both sides to forward slashes so this matches regardless of which
   // separator style the cmdline happens to use — OS-native (backslashes on
@@ -666,6 +750,7 @@ module.exports = {
   nativeStop,
   nativeStatus,
   getCloudflaredProcesses,
+  lazyCloudflaredProcesses,
   nativeRunning,
   nativeRunningDetail,
   getTunnelNames,

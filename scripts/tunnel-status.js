@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { getDockerContainerNames, getCloudflaredProcesses, nativeRunning, TUNNELS_DIR } = require('./runtime');
+const { getDockerContainerNames, lazyCloudflaredProcesses, nativeRunning, TUNNELS_DIR } = require('./runtime');
 const { readState: readAuthGateState } = require('./auth-gate');
 const { readMeta } = require('./tunnel-meta');
 
@@ -43,7 +43,7 @@ function listTunnels(filterName) {
 
   // Gather state once (reused for all tunnels, no per-tunnel subprocess spawning)
   const dockerContainers = getDockerContainerNames();
-  const nativeProcesses = getCloudflaredProcesses();
+  const nativeProcesses = lazyCloudflaredProcesses();
 
   return folders.map(name => {
     const meta = readMeta(name);

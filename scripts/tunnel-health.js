@@ -11,7 +11,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const {
   TUNNELS_DIR, getRuntimeDir,
-  dockerStatus, nativeRunningDetail, getCloudflaredProcesses, getDockerContainerNames,
+  dockerStatus, nativeRunningDetail, lazyCloudflaredProcesses, getDockerContainerNames,
 } = require('./runtime');
 const { parseLogText, deriveHealth } = require('./health-log-parser');
 
@@ -78,7 +78,7 @@ function dockerStartedAtSec(name) {
 // instead of one, stalling /api/tunnels/health (and the UI's "?/4" badge)
 // until every single tunnel's docker ps call timed out or hung outright.
 function getSharedState() {
-  return { nativeProcesses: getCloudflaredProcesses(), dockerNames: getDockerContainerNames() };
+  return { nativeProcesses: lazyCloudflaredProcesses(), dockerNames: getDockerContainerNames() };
 }
 
 function getTunnelHealth(name, shared) {
