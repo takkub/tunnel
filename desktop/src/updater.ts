@@ -5,14 +5,14 @@
 // settings.ts's watchDesktopSettings polls settings.json, and every
 // autoUpdater event — including the silent auto-check at launch — is mirrored
 // into update-status.json for the web UI (and the tray) to read back.
-import { spawn } from 'child_process'
+import { spawn, execFile } from 'child_process'
 import { app, Notification, Tray } from 'electron'
 import path from 'path'
 import { TUNNEL_DATA_DIR, stopServer } from './server'
 import { readUpdateRequest, writeUpdateStatus, clearUpdateRequest } from './update-status'
 import { appendLog } from './log'
 import { findPendingInstaller, buildInstallerArgs, getAppCacheBase } from './updater-pending'
-import { writeInstallMarker, clearInstallMarker, consumeInstallMarker, writeGuardScript } from './install-guard'
+import { writeInstallMarker, clearInstallMarker, consumeInstallMarker, writeGuardScript, spawnGuard, waitForInstallerExit } from './install-guard'
 
 const POLL_INTERVAL_MS = 2000
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
@@ -261,8 +261,7 @@ function prepareInstall(installerPath: string | null): void {
         installerImage,
         markerFile: path.join(TUNNEL_DATA_DIR, 'update-install-pending.json'),
       })
-      const guard = spawn('cmd.exe', ['/c', script], { detached: true, stdio: 'ignore', windowsHide: true })
-      guard.unref()
+      const guard = spawnGuard(script)
       log(`[updater] relaunch guard started (pid ${guard.pid}, ${script})`)
     }
   } catch (err) {
@@ -283,6 +282,25 @@ function armForceExit(): void {
     stopServer()
     app.exit(0)
   }, FORCE_EXIT_AFTER_MS)
+}
+
+// Boot-time, before the server starts: an install marker whose installer is still
+// running means the app folder is half-written (see waitForInstallerExit).
+export async function waitForInstallerToFinish(): Promise<void> {
+  if (process.platform !== 'win32') return
+  const tasklist = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe')
+  const isRunning = (image: string) =>
+    new Promise<boolean>(resolve => {
+      execFile(tasklist, ['/FI', `IMAGENAME eq ${image}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 15000 }, (err, stdout) => {
+        resolve(!err && stdout.toLowerCase().includes(image.toLowerCase()))
+      })
+    })
+  try {
+    const r = await waitForInstallerExit(TUNNEL_DATA_DIR, { isRunning, sleep: (ms: number) => new Promise(res => setTimeout(res, ms)) })
+    if (r.waited) log(`[updater] installer ${r.image} was still running at boot — waited ${Math.round((r.waitedMs ?? 0) / 1000)}s${r.timedOut ? ' (gave up)' : ''}`)
+  } catch (err) {
+    log(`[updater] installer wait failed (continuing): ${(err as Error).message}`)
+  }
 }
 
 // Boot-time check for an install that was launched but did not take effect

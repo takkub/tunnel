@@ -7,7 +7,7 @@
 //  1. An install *marker* written right before the installer is launched. The
 //     next boot compares it with app.getVersion(): same version = the install
 //     did not complete -> log + error status instead of silence.
-//  2. A tiny detached cmd.exe *relaunch guard*. The app is gone while the NSIS
+//  2. A tiny cmd.exe *relaunch guard* (hidden console, see GUARD_SPAWN_OPTIONS). The app is gone while the NSIS
 //     installer runs, so nothing in-process can notice that the installer hung
 //     or died. The guard waits for the installer, and if no new app instance
 //     has consumed the marker shortly after, it relaunches the app.
@@ -29,6 +29,15 @@ function writeInstallMarker(dataDir, { fromVersion, toVersion, installerPath }) 
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(getMarkerPath(dataDir), JSON.stringify(marker, null, 2) + '\n');
   return marker;
+}
+
+function readInstallMarker(dataDir) {
+  try {
+    const m = JSON.parse(fs.readFileSync(getMarkerPath(dataDir), 'utf8'));
+    return m && typeof m === 'object' ? m : null;
+  } catch {
+    return null;
+  }
 }
 
 function clearInstallMarker(dataDir) {
@@ -60,11 +69,15 @@ function consumeInstallMarker(dataDir, currentVersion) {
 // new app's boot (Electron start-up is slow there too) before relaunching via
 // explorer.exe (outside any Task Scheduler job, same way the installer does).
 // Every exit path first checks the marker: gone = a new instance is running.
+// tasklist uses /FO CSV: its default table truncates image names at 25 chars
+// (tunnel-1.1.22-win-x64.exe is exactly 25, tunnel-1.10.10-... would never match).
 // All commands use %SystemRoot% full paths: the user's PATH can put Git's
 // usr\bin first, and its GNU `find` (not Windows' find.exe) hung this script
 // forever when tested on the affected machine.
 const SYS = '%SystemRoot%\\System32';
-function buildGuardScript({ exePath, installerImage, markerFile, firstCheckSec = 20, graceSec = 60, maxInstallSec = 600 }) {
+
+// `relaunchWith` is for tests only (production = explorer.exe, see above).
+function buildGuardScript({ exePath, installerImage, markerFile, firstCheckSec = 20, graceSec = 30, maxInstallSec = 600, relaunchWith = '%SystemRoot%\\explorer.exe' }) {
   const q = s => String(s).replace(/"/g, '');
   return [
     '@echo off',
@@ -76,7 +89,7 @@ function buildGuardScript({ exePath, installerImage, markerFile, firstCheckSec =
     // No pipe: under a detached, console-less cmd.exe a `tasklist | find` pipeline
     // never saw EOF (find.exe hung 4+ minutes in testing) — redirect to a file
     // and search that instead.
-    `${SYS}\\tasklist.exe /FI "IMAGENAME eq ${q(installerImage)}" /NH >"%~dp0guard-tasklist.txt" 2>nul`,
+    `${SYS}\\tasklist.exe /FI "IMAGENAME eq ${q(installerImage)}" /FO CSV /NH >"%~dp0guard-tasklist.txt" 2>nul`,
     `${SYS}\\find.exe /I "${q(installerImage)}" "%~dp0guard-tasklist.txt" >nul`,
     'if errorlevel 1 goto installerdone',
     `if %waited% GEQ ${maxInstallSec} exit /b 0`,
@@ -86,10 +99,55 @@ function buildGuardScript({ exePath, installerImage, markerFile, firstCheckSec =
     ':installerdone',
     `${SYS}\\ping.exe -n ${graceSec + 1} 127.0.0.1 >nul`,
     `if not exist "${q(markerFile)}" exit /b 0`,
-    `%SystemRoot%\\explorer.exe "${q(exePath)}"`,
+    `${relaunchWith} "${q(exePath)}"`,
     'exit /b 0',
     '',
   ].join('\r\n');
+}
+
+// How to start the guard so that it (1) outlives the app and (2) never shows a
+// window. Both constraints fight in Node on Windows:
+//  - `detached: true` = DETACHED_PROCESS: cmd.exe gets NO console, so every
+//    console child (ping/tasklist/find) allocates a brand-new one — with Windows
+//    Terminal as the default terminal that is a visible window per command, and
+//    ping's replies show even though the script says `>nul` (user report after
+//    the v1.1.21 -> v1.1.22 update, reproduced 2026-12-21 with a console-less
+//    GUI parent).
+//  - not detached: windowsHide + stdio 'ignore' = CREATE_NO_WINDOW, cmd gets a
+//    window-less console its children inherit (no windows) — but libuv puts every
+//    non-detached child in a kill-on-close job, so the guard would die the moment
+//    the app quits (measured: guard gone, no relaunch).
+// Fix: a short-lived non-detached stage-1 cmd runs `start /b` to launch the real
+// guard. Processes created by a job member are not in the job (libuv's job has
+// SILENT_BREAKAWAY_OK), so the guard survives the quit, and it shares stage-1's
+// window-less console. Stage 1 exits right away.
+const GUARD_SPAWN_OPTIONS = Object.freeze({ stdio: 'ignore', windowsHide: true });
+function guardSpawnArgs(script) {
+  return ['/c', 'start', '', '/b', 'cmd.exe', '/c', script];
+}
+function spawnGuard(script, spawnFn = require('child_process').spawn) {
+  const child = spawnFn('cmd.exe', guardSpawnArgs(script), GUARD_SPAWN_OPTIONS);
+  child.unref();
+  return child;
+}
+
+// App-side second layer (boot): if the install marker is still there and its
+// installer image is still running, the installer is still writing the app
+// folder — starting now (v1.1.21 -> v1.1.22: server died on a half-written
+// next/dist, ~47 s to a usable app) is wrong. Wait for it to exit, bounded by
+// maxMs. `isRunning(image)` / `sleep(ms)` are injected (tasklist / setTimeout in
+// the app). Resolves to what happened, for the log.
+async function waitForInstallerExit(dataDir, { isRunning, sleep, maxMs = 600000, pollMs = 2000 }) {
+  const marker = readInstallMarker(dataDir);
+  const image = marker && marker.installerPath ? path.win32.basename(String(marker.installerPath)) : null;
+  if (!image) return { waited: false, reason: 'no-marker' };
+  let waitedMs = 0;
+  while (await isRunning(image)) {
+    if (waitedMs >= maxMs) return { waited: true, timedOut: true, image, waitedMs };
+    await sleep(pollMs);
+    waitedMs += pollMs;
+  }
+  return { waited: waitedMs > 0, timedOut: false, image, waitedMs };
 }
 
 function writeGuardScript(dataDir, opts) {
@@ -104,8 +162,13 @@ module.exports = {
   GUARD_FILE,
   getMarkerPath,
   writeInstallMarker,
+  readInstallMarker,
   clearInstallMarker,
   consumeInstallMarker,
   buildGuardScript,
   writeGuardScript,
+  GUARD_SPAWN_OPTIONS,
+  guardSpawnArgs,
+  spawnGuard,
+  waitForInstallerExit,
 };
