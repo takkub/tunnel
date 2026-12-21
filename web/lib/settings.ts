@@ -156,15 +156,16 @@ export function getR2Credentials(): R2Credentials {
 // and hand-editing .env must keep working for existing installs.
 //
 // setAdminPassword() also mirrors the new value(s) onto this process's own
-// process.env so a Node.js-runtime read (getEnvValue() below, or
-// lib/auth.ts's getSecret()) sees them immediately on this same running
-// server — no restart needed for POST /api/auth/login. It deliberately does
-// NOT reach middleware.ts's Edge Runtime sandbox, which reads
-// process.env.SESSION_SECRET captured at that runtime's own startup: a
-// SESSION_SECRET generated here for the very first time can require a real
-// process restart before an Edge-verified cookie round-trips correctly.
-// ADMIN_PASSWORD itself is only ever checked in the Node.js-runtime login
-// route, so a plain password change always applies immediately either way.
+// process.env so every reader in this running server sees them immediately —
+// no restart needed: the login route and proxy.ts's desktop gate (via
+// lib/desktop-gate.js -> getEnvValue()), and lib/auth.ts's getSecret() which
+// proxy.ts uses to verify the session cookie. That holds because proxy.ts
+// (Next 16's middleware) runs on the Node.js runtime and shares this
+// process.env. It was a real bug while this was an Edge-runtime middleware.ts:
+// the Edge sandbox kept a process.env snapshot from boot, so after the very
+// first password was set every tunnel request still got the "set
+// ADMIN_PASSWORD" 403 until the app restarted. Don't move the gate back to
+// the Edge runtime.
 export interface AdminSettingsView {
   passwordSet: boolean
 }

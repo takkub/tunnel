@@ -43,9 +43,9 @@ test('resolveOrigin falls back to the internal host when no Host header is prese
   assert.equal(origin, 'http://localhost:8888');
 });
 
-// middleware.ts's DESKTOP_MODE-without-ADMIN_PASSWORD bypass gates on
+// proxy.ts's DESKTOP_MODE-without-ADMIN_PASSWORD bypass gates on
 // isLoopbackHost(resolveHost(...)) — same helpers resolveOrigin uses, tested
-// directly here since middleware.ts itself pulls in next/server.
+// directly here since proxy.ts itself pulls in next/server.
 test('resolveHost/isLoopbackHost: a direct localhost request is treated as loopback (desktop bypass applies)', () => {
   const headers = new Headers({ host: 'localhost:8888' });
   const host = resolveHost(headers, 'localhost:8888');

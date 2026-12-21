@@ -151,7 +151,7 @@ export async function startServer(): Promise<{ port: number; url: string }> {
 
   // <TUNNEL_DATA_DIR>/.env holds ADMIN_PASSWORD/CLOUDFLARE_API_TOKEN/ZONE_ID
   // etc. — the Electron main process never reads it itself, so without this
-  // the spawned Next server would have none of it (and, per middleware.ts,
+  // the spawned Next server would have none of it (and, per web/proxy.ts,
   // silently skip the login gate for lack of ADMIN_PASSWORD).
   const env = buildSpawnEnv(TUNNEL_DATA_DIR, {
     PORT: String(port),
