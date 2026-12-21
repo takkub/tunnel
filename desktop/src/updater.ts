@@ -207,7 +207,16 @@ export function installUpdate(): void {
   if (hasDownloadedUpdate) {
     installerSpawned = false
     prepareInstall(downloadedFile)
-    announceInstalling()
+    // announceInstalling never rejects and waits at most TOAST_WAIT_MS.
+    void announceInstalling().then(() => runQuitAndInstall(autoUpdater))
+    return
+  }
+
+  installFromPendingDisk()
+}
+
+function runQuitAndInstall(autoUpdater: import('electron-updater').AppUpdater): void {
+  {
     const onInstallError = (err: Error) => {
       log(`[updater] quitAndInstall reported an error, trying pending-installer fallback: ${err.message}`)
       abortInstall()
@@ -236,10 +245,7 @@ export function installUpdate(): void {
       abortInstall()
       installFromPendingDisk()
     }
-    return
   }
-
-  installFromPendingDisk()
 }
 
 // Everything that has to be on disk *before* the installer launches, because
@@ -260,7 +266,9 @@ function prepareInstall(installerPath: string | null): void {
       const script = writeGuardScript(TUNNEL_DATA_DIR)
       const guard = spawnGuard(
         script,
-        guardEnv({ exePath: process.execPath, installerImage, markerFile: path.join(TUNNEL_DATA_DIR, 'update-install-pending.json') })
+        guardEnv({ exePath: process.execPath, installerImage, markerFile: path.join(TUNNEL_DATA_DIR, 'update-install-pending.json') }),
+        undefined,
+        err => log(`[updater] relaunch guard failed to start (the update itself continues): ${err.message}`)
       )
       log(`[updater] relaunch guard started (pid ${guard.pid}, ${script})`)
     }
@@ -269,14 +277,29 @@ function prepareInstall(installerPath: string | null): void {
   }
 }
 
-// The app is closed for ~2-3 minutes while the silent installer works (measured
-// 2m25s-2m35s on the affected machine) and nothing of ours is alive to show it, so
-// the only chance to say "this is an update, it comes back by itself" is a
-// toast right before quitting — it stays in the notification centre afterwards.
-// No window, nothing to click.
-function announceInstalling(): void {
-  const version = downloadedVersion ? ` v${downloadedVersion}` : ''
-  showToast('Tunnel Manager กำลังอัปเดต', `กำลังติดตั้ง${version} — แอปจะปิดประมาณ 2-3 นาที แล้วเปิดกลับมาเองโดยไม่ต้องทำอะไร`)
+// Windows: the app is closed for ~2-3 minutes while the silent installer works
+// (measured 2m25s-2m35s) and nothing of ours is alive to show it, so the only chance
+// to say "this is an update, it comes back by itself" is a toast right before
+// quitting — it stays in the notification centre afterwards. macOS (Squirrel.Mac)
+// swaps the bundle in a few seconds, so it must not promise minutes. No window,
+// nothing to click.
+//
+// A toast that is .show()n and then immediately followed by quit may never reach the
+// screen, so the quit waits for the toast's own 'show' event — capped at
+// TOAST_WAIT_MS, so a notification stack that never answers costs the update at most
+// that much (against a 2+ minute install).
+const TOAST_WAIT_MS = 1500
+export function installingToastText(platform: string, version: string | null): { title: string; body: string } {
+  const v = version ? ` v${version}` : ''
+  return platform === 'win32'
+    ? { title: 'Tunnel Manager กำลังอัปเดต', body: `กำลังติดตั้ง${v} — แอปจะปิดประมาณ 2-3 นาที แล้วเปิดกลับมาเองโดยไม่ต้องทำอะไร` }
+    : { title: 'Tunnel Manager กำลังอัปเดต', body: `กำลังติดตั้ง${v} — แอปจะปิดไม่กี่วินาที แล้วเปิดกลับมาเองโดยไม่ต้องทำอะไร` }
+}
+async function announceInstalling(): Promise<void> {
+  const { title, body } = installingToastText(process.platform, downloadedVersion)
+  const t0 = Date.now()
+  const shown = await showToastAndWait(title, body, TOAST_WAIT_MS)
+  log(`[updater] installing toast ${shown ? `shown after ${Date.now() - t0}ms` : `not confirmed within ${TOAST_WAIT_MS}ms — quitting anyway`}`)
 }
 
 // The install did not go ahead: drop the marker so the guard stands down.
@@ -333,15 +356,15 @@ export async function waitForInstallerToFinish(onWait?: () => void): Promise<voi
 // Boot-time check for an install that was launched but did not take effect
 // (same version as before + marker still there). Called first thing in
 // bootstrap — consuming the marker is also what stands the relaunch guard down.
-export function reportInterruptedInstall(): void {
+export function reportInterruptedInstall(): 'none' | 'success' | 'failed' {
   const { outcome, marker } = consumeInstallMarker(TUNNEL_DATA_DIR, app.getVersion())
-  if (outcome === 'none' || !marker) return
+  if (outcome === 'none' || !marker) return 'none'
   if (outcome === 'success') {
     log(`[updater] install verified: v${marker.fromVersion} -> v${app.getVersion()}`)
     writeUpdateStatus(TUNNEL_DATA_DIR, { lastInstallError: null })
     // The window only appears 30-60 s from now (server start-up), so say it now.
     showToast('Tunnel Manager อัปเดตแล้ว', `อัปเดตเป็น v${app.getVersion()} เรียบร้อย — กำลังเปิดแอป อีกสักครู่`)
-    return
+    return 'success'
   }
   const pending = findPendingInstaller(getAppCacheBase(), app.getName(), process.platform)
   const message =
@@ -351,6 +374,7 @@ export function reportInterruptedInstall(): void {
   log(`[updater] INSTALL DID NOT COMPLETE: ${message}`)
   writeUpdateStatus(TUNNEL_DATA_DIR, { state: 'error', message, lastInstallError: message })
   notify('Tunnel Manager — อัปเดตไม่สำเร็จ', message)
+  return 'failed'
 }
 
 // Fallback used when electron-updater's own in-memory state doesn't have a
@@ -380,7 +404,10 @@ function installFromPendingDisk(): void {
   }
 
   prepareInstall(installerPath)
-  announceInstalling()
+  void announceInstalling().then(() => spawnPendingInstaller(installerPath))
+}
+
+function spawnPendingInstaller(installerPath: string): void {
   try {
     const args = buildInstallerArgs(process.platform)
     log(`[updater] spawning pending installer: ${installerPath} ${args.join(' ')}`)
@@ -420,6 +447,37 @@ export function showToast(title: string, body: string): void {
   } catch (err) {
     log(`[updater] toast failed: ${(err as Error).message}`)
   }
+}
+
+// Like showToast, but resolves once the OS reported the toast as shown (true) or after
+// maxMs / on failure (false). Never rejects. Keeps a reference so the Notification is
+// not garbage-collected before it appears.
+let liveToast: Notification | null = null
+function showToastAndWait(title: string, body: string, maxMs: number): Promise<boolean> {
+  return new Promise(resolve => {
+    let done = false
+    const finish = (shown: boolean) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(shown)
+    }
+    const timer = setTimeout(() => finish(false), maxMs)
+    try {
+      if (!Notification.isSupported()) {
+        trayRef?.displayBalloon({ title, content: body })
+        finish(false)
+        return
+      }
+      liveToast = new Notification({ title, body, silent: true })
+      liveToast.once('show', () => finish(true))
+      liveToast.once('failed', () => finish(false))
+      liveToast.show()
+    } catch (err) {
+      log(`[updater] toast failed: ${(err as Error).message}`)
+      finish(false)
+    }
+  })
 }
 
 function notify(title: string, body: string): void {

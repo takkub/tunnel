@@ -510,3 +510,93 @@ test('ensureNativeGateRunning() throws (and clears the pid file) when the proxy 
   assert.equal(nativeGateRunning(), false);
   assert.equal(fs.existsSync(path.join(root, 'runtime', 'auth-gate', '.pid')), false, 'a crashed proxy must not leave a stale pid file behind');
 });
+
+// ---- restartNativeGate: replace the detached proxy after an app update ----------
+
+function enabledNativeRoot() {
+  const root = makeTempRoot();
+  forceNativeMode(root);
+  writeConfig(root, 'promptpay', 'pay.example.com', 4000);
+  const mod = loadAuthGate(root);
+  mod.enable('promptpay', 'secret123', NO_DOCKER);
+  const pidFile = path.join(root, 'runtime', 'auth-gate', '.pid');
+  fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+  return { root, mod, pidFile };
+}
+
+test('restartNativeGate: no gated tunnel -> does nothing (never starts a gate nobody needs)', () => {
+  const root = makeTempRoot();
+  forceNativeMode(root);
+  const { restartNativeGate } = loadAuthGate(root);
+  const r = restartNativeGate({ ensure: () => assert.fail('must not start'), kill: () => assert.fail('must not kill') });
+  assert.deepEqual(r, { restarted: false, reason: 'no-gated-tunnels' });
+});
+
+test('restartNativeGate: a live pid whose command line is NOT this install\'s auth-gate-proxy.js is never killed', () => {
+  const { mod, pidFile } = enabledNativeRoot();
+  fs.writeFileSync(pidFile, String(process.pid));
+  const r = mod.restartNativeGate({
+    getCommandLine: () => 'C:\\Windows\\notepad.exe C:\\somewhere\\else\\auth-gate-proxy.js',
+    kill: () => assert.fail('killed a pid that is not our proxy'),
+    ensure: () => assert.fail('must not start'),
+  });
+  assert.equal(r.restarted, false);
+  assert.equal(r.reason, 'pid-not-gate-proxy');
+  assert.match(r.error, /not this install's auth-gate proxy/);
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), String(process.pid), 'the pid record must stay');
+});
+
+test('restartNativeGate: our proxy (cmd wrapper line, mixed slashes/case) -> killed once, pid file dropped, new one started', () => {
+  const { root, mod, pidFile } = enabledNativeRoot();
+  fs.writeFileSync(pidFile, String(process.pid));
+  const script = path.join(root, 'scripts', 'auth-gate-proxy.js');
+  const calls = [];
+  const r = mod.restartNativeGate({
+    getCommandLine: () => `cmd.exe /c "set X=1 && "node.exe" "${script.replace(/\\/g, '/').toUpperCase()}" > "x.log" 2>&1"`,
+    kill: pid => { calls.push(['kill', pid]); return true; },
+    ensure: () => { calls.push(['ensure', fs.existsSync(pidFile)]); fs.writeFileSync(pidFile, '424242'); },
+  });
+  assert.deepEqual(calls, [['kill', process.pid], ['ensure', false]]);
+  assert.deepEqual(r, { restarted: true, oldPid: process.pid, newPid: 424242 });
+});
+
+test('restartNativeGate: start keeps failing -> retried, then reported as an error (caller logs/retries), old pid already gone', () => {
+  const { mod, pidFile } = enabledNativeRoot();
+  let n = 0; let slept = 0;
+  const r = mod.restartNativeGate({ ensure: () => { n++; throw new Error('EADDRINUSE'); }, sleep: () => { slept++; }, attempts: 3 });
+  assert.equal(n, 3);
+  assert.equal(slept, 2);
+  assert.equal(r.restarted, false);
+  assert.equal(r.reason, 'start-failed');
+  assert.equal(r.error, 'EADDRINUSE');
+  assert.equal(fs.existsSync(pidFile), false);
+});
+
+test('restartNativeGate (real proxy process): old pid replaced, new one answers on the port', async (t) => {
+  const { root, mod, pidFile } = enabledNativeRoot();
+  const port = 18893;
+  const prevPort = process.env.AUTH_GATE_PORT;
+  process.env.AUTH_GATE_PORT = String(port);
+  t.after(() => {
+    if (prevPort === undefined) delete process.env.AUTH_GATE_PORT; else process.env.AUTH_GATE_PORT = prevPort;
+    try { require(path.join(root, 'scripts', 'auth-gate.js')).stopNativeGateIfIdle(); } catch {}
+    // stopNativeGateIfIdle leaves it running while the tunnel is gated: drop the pid ourselves
+    try { const p = parseInt(fs.readFileSync(pidFile, 'utf8'), 10); require(path.join(root, 'scripts', 'runtime.js')).killDetached(p); } catch {}
+  });
+  const get = () => new Promise(resolve => {
+    require('http').get({ host: '127.0.0.1', port, path: '/__gate/login', headers: { host: 'pay.example.com' } }, res => { res.resume(); resolve(res.statusCode); })
+      .on('error', () => resolve(0));
+  });
+  mod.ensureNativeGateRunning();
+  const oldPid = parseInt(fs.readFileSync(pidFile, 'utf8'), 10);
+  for (let i = 0; i < 40 && !(await get()); i++) await new Promise(r => setTimeout(r, 250));
+  assert.ok(await get(), 'first proxy never answered');
+
+  const r = mod.restartNativeGate();
+  assert.equal(r.restarted, true, JSON.stringify(r));
+  assert.equal(r.oldPid, oldPid);
+  assert.notEqual(r.newPid, oldPid);
+  assert.equal(require('../runtime').isAlive(oldPid), false);
+  for (let i = 0; i < 40 && !(await get()); i++) await new Promise(r2 => setTimeout(r2, 250));
+  assert.ok(await get(), 'new proxy does not answer');
+});

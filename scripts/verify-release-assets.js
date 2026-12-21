@@ -2,16 +2,24 @@
 // Fails (exit 1) when a published GitHub release is missing assets the desktop
 // auto-updater / installers need. v1.1.23 shipped without
 // tunnel-1.1.23-win-x64.exe.blockmap and the release job was still green.
-// Usage: node scripts/verify-release-assets.js vX.Y.Z   (needs `gh` + GH_TOKEN/GH_REPO in CI)
+// Usage: node scripts/verify-release-assets.js vX.Y.Z[-pre]   (needs `gh` + GH_TOKEN/GH_REPO in CI)
 'use strict';
 const { execFileSync } = require('child_process');
 
+// electron-builder names the update feed after the prerelease part of the version
+// (1.2.0-rc.1 -> rc.yml / rc-mac.yml, 1.2.0 -> latest.yml / latest-mac.yml).
+function channelOf(version) {
+  const pre = version.split('-')[1];
+  return pre ? pre.split('.')[0] : 'latest';
+}
+
 // name patterns for a version; `required` fails the job, `advisory` only warns
 function expectedAssets(version) {
+  const channel = channelOf(version);
   return {
     required: [
-      'latest.yml',
-      'latest-mac.yml',
+      `${channel}.yml`,
+      `${channel}-mac.yml`,
       `tunnel-${version}-win-x64.exe`,
       `tunnel-${version}-win-x64.exe.blockmap`, // electron-updater differential download
       `tunnel-${version}-mac-arm64.dmg`,
@@ -31,8 +39,9 @@ function checkAssets(version, assetNames) {
 }
 
 function main(tag) {
-  if (!/^v\d+\.\d+\.\d+$/.test(tag || '')) {
-    console.error('usage: verify-release-assets.js vX.Y.Z');
+  // the workflow triggers on `v*`, so prerelease tags (v1.2.0-rc.1) reach this check too
+  if (!/^v\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(tag || '')) {
+    console.error('usage: verify-release-assets.js vX.Y.Z[-prerelease]');
     return 2;
   }
   const out = execFileSync('gh', ['release', 'view', tag, '--json', 'assets,isDraft'], { encoding: 'utf8' });
@@ -48,4 +57,4 @@ function main(tag) {
 }
 
 if (require.main === module) process.exit(main(process.argv[2]));
-module.exports = { expectedAssets, checkAssets };
+module.exports = { expectedAssets, checkAssets, channelOf };

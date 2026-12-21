@@ -150,12 +150,20 @@ const GUARD_SPAWN_OPTIONS = Object.freeze({ stdio: 'ignore', windowsHide: true }
 function guardSpawnArgs(scriptFile, comspec = process.env.ComSpec || 'cmd.exe') {
   return ['/c', 'start', '', '/b', comspec, '/c', `.\\${scriptFile}`];
 }
-function spawnGuard(scriptPath, env = {}, spawnFn = require('child_process').spawn) {
+// `onError` gets the async spawn failure (ENOENT for a missing cmd.exe, EPERM...):
+// without a listener an 'error' event on a child is an uncaught exception in the
+// Electron main process. A failed guard only loses the safety net, never the update.
+/** @param {string} scriptPath @param {Record<string,string>} [env] @param {Function} [spawnFn] @param {(err: Error) => void} [onError] */
+function spawnGuard(scriptPath, env = {}, spawnFn = require('child_process').spawn, onError = undefined) {
   const comspec = process.env.ComSpec || 'cmd.exe';
-  const child = spawnFn(comspec, guardSpawnArgs(path.basename(scriptPath), comspec), {
+  const child = spawnFn(comspec, guardSpawnArgs(path.win32.basename(scriptPath), comspec), {
     ...GUARD_SPAWN_OPTIONS,
-    cwd: path.dirname(scriptPath),
+    cwd: path.win32.dirname(scriptPath), // the guard only ever runs on Windows; win32 rules keep this testable on any OS
     env: { ...process.env, ...env },
+  });
+  child.on('error', err => {
+    if (onError) onError(err);
+    else console.error(`[install-guard] relaunch guard failed to start: ${err.message}`);
   });
   child.unref();
   return child;

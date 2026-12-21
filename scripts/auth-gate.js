@@ -3,7 +3,7 @@
 // nginx does auth_request against auth-gate-server.js (cookie-based session),
 // redirecting unauthenticated visitors to a login page served by that same service.
 'use strict';
-const { execSync } = require('child_process');
+const { execSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { IMAGES } = require('./runtime');
@@ -24,6 +24,7 @@ const {
   spawnDetached,
   killDetached,
   isAlive,
+  sleepSync,
 } = require('./runtime');
 const { hashPassword, ensureSecretFile } = require('./auth-gate-crypto');
 const { assertValidCountries } = require('./auth-gate-country');
@@ -397,6 +398,80 @@ function ensureNativeGateRunning() {
   }
 }
 
+// Command line of a pid (null = unknown/gone). Used only to prove a recorded pid is
+// still the gate proxy before it is killed — pids get recycled, and the Windows .pid
+// holds the WMI wrapper `cmd.exe /c "... auth-gate-proxy.js" > .log`, whose command
+// line names the script just like the proxy process itself.
+function processCommandLine(pid) {
+  try {
+    if (process.platform === 'win32') {
+      const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`],
+        { encoding: 'utf8', timeout: 60000, windowsHide: true });
+      return r.status === 0 ? (r.stdout || '').trim() || null : null;
+    }
+    const r = spawnSync('ps', ['-o', 'command=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 10000 });
+    return r.status === 0 ? (r.stdout || '').trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function anyGateEnabled() {
+  if (!fs.existsSync(TUNNELS_DIR)) return false;
+  return fs.readdirSync(TUNNELS_DIR).some(n => { try { return readState(n).enabled; } catch { return false; } });
+}
+
+// After an app update the long-lived native proxy (detached, outlives the app and the
+// installer) keeps running the OLD auth-gate-proxy.js code: stop it and start the new
+// one. Fail-closed by construction: a gated tunnel's cloudflared ingress points at the
+// gate port (enable() rewrites it), never at the origin, so while the proxy is down
+// those tunnels answer 502 — they cannot fall through to the origin without a password.
+// The pid is killed only if its command line names this install's auth-gate-proxy.js.
+// `deps` is for tests.
+function restartNativeGate(deps = {}) {
+  const {
+    getCommandLine = processCommandLine,
+    kill = killDetached,
+    ensure = ensureNativeGateRunning,
+    sleep = sleepSync,
+    alive = isAlive,
+    attempts = 3,
+    retryDelayMs = 1500,
+  } = deps;
+  if (!anyGateEnabled()) return { restarted: false, reason: 'no-gated-tunnels' };
+
+  let oldPid = null;
+  try {
+    const n = parseInt(fs.readFileSync(NATIVE_GATE_PID_FILE, 'utf8').trim(), 10);
+    if (Number.isFinite(n)) oldPid = n;
+  } catch {}
+
+  if (oldPid !== null && alive(oldPid)) {
+    const cmd = getCommandLine(oldPid);
+    const norm = x => String(x).replace(/\\/g, '/').toLowerCase();
+    if (!cmd || !norm(cmd).includes(norm(AUTH_GATE_PROXY_SCRIPT))) {
+      return { restarted: false, reason: 'pid-not-gate-proxy', oldPid, error: `pid ${oldPid} in ${NATIVE_GATE_PID_FILE} is not this install's auth-gate proxy — left running` };
+    }
+    if (!kill(oldPid)) return { restarted: false, reason: 'kill-failed', oldPid, error: `could not stop the old auth-gate proxy (pid ${oldPid})` };
+  }
+  try { fs.unlinkSync(NATIVE_GATE_PID_FILE); } catch {}
+
+  let lastError = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      ensure();
+      let newPid = null;
+      try { newPid = parseInt(fs.readFileSync(NATIVE_GATE_PID_FILE, 'utf8').trim(), 10); } catch {}
+      return { restarted: true, oldPid, newPid };
+    } catch (e) {
+      lastError = e.message;
+      if (i < attempts - 1) sleep(retryDelayMs);
+    }
+  }
+  return { restarted: false, reason: 'start-failed', oldPid, error: lastError };
+}
+
 function reloadNativeGate() {
   if (!fs.existsSync(NATIVE_GATE_PID_FILE)) return;
   const pid = parseInt(fs.readFileSync(NATIVE_GATE_PID_FILE, 'utf8').trim(), 10);
@@ -626,6 +701,7 @@ module.exports = {
   ensureGateRunning,
   nativeGateRunning,
   ensureNativeGateRunning,
+  restartNativeGate,
   reloadNativeGate,
   stopNativeGateIfIdle,
 };
@@ -644,6 +720,14 @@ if (require.main === module) {
       else if (action === 'disable') result = disable(name);
       else if (action === 'change-password') result = changePassword(name, rest[0]);
       else if (action === 'status') result = status(name);
+      else if (action === 'restart-native-gate') {
+        result = restartNativeGate();
+        if (result.error) {
+          process.stderr.write(JSON.stringify(result) + '\n');
+          process.exit(1);
+          return;
+        }
+      }
       else if (action === 'set-countries') result = setCountries(name, parseCsvArg(rest[0]));
       else if (action === 'cf-country-rule') result = await setCloudflareBlock(name, rest[0] === 'on');
       else {

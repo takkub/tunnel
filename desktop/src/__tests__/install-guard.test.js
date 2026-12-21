@@ -135,18 +135,33 @@ test('guardSpawnArgs: stage-1 cmd launches the real guard through `start /b` (su
 
 test('spawnGuard: bare script name on the command line, folder via cwd, paths via env, shared options, unref', () => {
   const calls = [];
-  const child = { unref: () => calls.push('unref') };
+  const child = { unref: () => calls.push('unref'), on: (ev, fn) => calls.push(['on', ev, fn]) };
   const dir = 'C:\\Users\\a&b %x% (y)\\runtime';
   const r = spawnGuard(path.win32.join(dir, 'g.cmd'), { TUNNEL_GUARD_EXE: 'e' }, (...a) => { calls.push(a); return child; });
   assert.equal(r, child);
   const [, args, opts] = calls[0];
   assert.deepEqual(args.slice(-2), ['/c', '.\\g.cmd']); // no path on the command line
   assert.ok(!args.some(a => /[&%]/.test(a)), 'special characters leaked into argv');
-  assert.equal(opts.cwd, path.dirname(path.win32.join(dir, 'g.cmd')));
+  assert.equal(opts.cwd, dir);
   assert.equal(opts.env.TUNNEL_GUARD_EXE, 'e');
   assert.equal(opts.windowsHide, GUARD_SPAWN_OPTIONS.windowsHide);
   assert.equal(opts.stdio, GUARD_SPAWN_OPTIONS.stdio);
-  assert.equal(calls[1], 'unref');
+  assert.equal(calls[1][0], 'on');
+  assert.equal(calls[1][1], 'error', 'a child without an error listener is an uncaught exception in the Electron main process');
+  assert.equal(calls[2], 'unref');
+});
+
+test('spawnGuard: an async spawn failure goes to onError instead of throwing', async () => {
+  const { EventEmitter } = require('events');
+  const child = Object.assign(new EventEmitter(), { unref() {} });
+  const seen = [];
+  spawnGuard('C:\\x\\g.cmd', {}, () => child, e => seen.push(e.message));
+  assert.doesNotThrow(() => child.emit('error', new Error('spawn cmd.exe ENOENT')));
+  assert.deepEqual(seen, ['spawn cmd.exe ENOENT']);
+  // and without a handler it must still not throw (logs to stderr)
+  const bare = Object.assign(new EventEmitter(), { unref() {} });
+  spawnGuard('C:\\x\\g.cmd', {}, () => bare);
+  assert.doesNotThrow(() => bare.emit('error', new Error('boom')));
 });
 
 test('waitForInstallerExit: no marker -> does not wait', async () => {
@@ -200,7 +215,20 @@ test('waitForInstallerExit: onWait fires once, when the installer is first seen 
 // The fake "installer" is a copy of ping.exe under a unique image name.
 const winOnly = { skip: process.platform !== 'win32' ? 'Windows-only: runs the cmd.exe relaunch guard' : false };
 
-function runGuard({ installerSec, spawnInstaller = true, dropMarkerAfterMs = null, waitAfterMs, dirPrefix }) {
+// The guard's own pacing is: 1 s first check, a 6 s poll loop while the installer
+// runs, then `graceSec`. Waiting a fixed wall-clock time for that used to be flaky
+// on a busy CI box, so `expect` makes the wait follow the guard instead:
+//   'relaunch' - poll for relaunched.txt up to CEILING_MS (returns as soon as it
+//                appears, a slow box just takes longer instead of failing)
+//   'quiet'    - the guard must NOT relaunch: wait for the fake installer to exit
+//                (the earliest a wrong relaunch could happen), then a margin of
+//                grace + one poll loop + slack. A slow box can only make this
+//                pass late, never fail falsely.
+const CEILING_MS = 90000;
+const QUIET_MARGIN_MS = 1000 + 6000 + 2000;
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+
+async function runGuard({ installerSec, spawnInstaller = true, dropMarkerAfterMs = null, expect = 'relaunch', dirPrefix }) {
   const dir = tmpDir(dirPrefix);
   const image = `tunnel-guardtest-${process.pid}-${Math.random().toString(36).slice(2, 8)}.exe`;
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';
@@ -220,26 +248,31 @@ function runGuard({ installerSec, spawnInstaller = true, dropMarkerAfterMs = nul
   // (`call` would re-expand %..% in the path — not what explorer.exe does — so the launcher is node)
   spawnGuard(script, { ...guardEnv({ exePath: fakeApp, installerImage: image, markerFile, relaunchWith: 'node' }), PATH: path.dirname(process.execPath) + ';' + process.env.PATH });
   if (dropMarkerAfterMs != null) setTimeout(() => clearInstallMarker(dir), dropMarkerAfterMs);
-  return new Promise(resolve => setTimeout(() => {
-    const did = fs.existsSync(relaunched);
-    resolve({ relaunched: did, relaunchedAt: did ? fs.statSync(relaunched).mtimeMs : null, receivedPath: did ? fs.readFileSync(relaunched, 'utf8') : null, fakeApp, installerExitedAt, dir });
-  }, waitAfterMs));
+  const startedAt = Date.now();
+  if (expect === 'relaunch') {
+    while (!fs.existsSync(relaunched) && Date.now() - startedAt < CEILING_MS) await sleepMs(250);
+  } else {
+    while (spawnInstaller && installerExitedAt == null && Date.now() - startedAt < CEILING_MS) await sleepMs(250);
+    await sleepMs(QUIET_MARGIN_MS);
+  }
+  const did = fs.existsSync(relaunched);
+  return { relaunched: did, relaunchedAt: did ? fs.statSync(relaunched).mtimeMs : null, receivedPath: did ? fs.readFileSync(relaunched, 'utf8') : null, fakeApp, installerExitedAt, dir };
 }
 
 test('relaunch guard (executed): installer still running -> guard waits, relaunches only after it exits', winOnly, async () => {
-  const r = await runGuard({ installerSec: 8, waitAfterMs: 16000 });
+  const r = await runGuard({ installerSec: 8 });
   assert.equal(r.relaunched, true, 'guard never relaunched');
   assert.ok(r.installerExitedAt, 'fake installer never exited');
   assert.ok(r.relaunchedAt > r.installerExitedAt, `relaunched ${r.installerExitedAt - r.relaunchedAt}ms BEFORE the installer exited`);
 });
 
 test('relaunch guard (executed): installer already gone, marker present -> relaunches', winOnly, async () => {
-  const r = await runGuard({ installerSec: 0, spawnInstaller: false, waitAfterMs: 8000 });
+  const r = await runGuard({ installerSec: 0, spawnInstaller: false });
   assert.equal(r.relaunched, true);
 });
 
 test('relaunch guard (executed): marker consumed by a new instance -> never relaunches', winOnly, async () => {
-  const r = await runGuard({ installerSec: 6, dropMarkerAfterMs: 2000, waitAfterMs: 12000 });
+  const r = await runGuard({ installerSec: 6, dropMarkerAfterMs: 2000, expect: 'quiet' });
   assert.equal(r.relaunched, false);
 });
 
@@ -247,7 +280,7 @@ test('relaunch guard (executed): marker consumed by a new instance -> never rela
 // non-ASCII letters. cmd.exe broke on `&`/`%` before (the guard silently never ran).
 const NASTY = 'tg a&b %PATH% (x) ^ !y! \u0e44\u0e17\u0e22 \u00e9-';
 test('relaunch guard (executed): data dir with & % ^ ! ( ) spaces and Thai/accented letters -> still waits for the installer, then relaunches', winOnly, async () => {
-  const r = await runGuard({ installerSec: 6, waitAfterMs: 16000, dirPrefix: NASTY });
+  const r = await runGuard({ installerSec: 6, dirPrefix: NASTY });
   assert.ok(/[&%^!()]/.test(r.dir) && /\u0e44/.test(r.dir), r.dir);
   assert.equal(r.relaunched, true, 'guard never relaunched in: ' + r.dir);
   assert.equal(r.receivedPath, r.fakeApp, 'the launcher got a mangled exe path');
@@ -255,6 +288,6 @@ test('relaunch guard (executed): data dir with & % ^ ! ( ) spaces and Thai/accen
 });
 
 test('relaunch guard (executed, nasty dir): marker consumed -> never relaunches', winOnly, async () => {
-  const r = await runGuard({ installerSec: 6, dropMarkerAfterMs: 2000, waitAfterMs: 12000, dirPrefix: NASTY });
+  const r = await runGuard({ installerSec: 6, dropMarkerAfterMs: 2000, expect: 'quiet', dirPrefix: NASTY });
   assert.equal(r.relaunched, false);
 });

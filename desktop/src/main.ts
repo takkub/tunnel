@@ -2,7 +2,7 @@ import { app, BrowserWindow, Menu, Tray, Notification, dialog, shell } from 'ele
 import path from 'path'
 import { startServer, stopServer, TUNNEL_DATA_DIR } from './server'
 import { startAllTunnels, stopAllTunnels } from './tunnels'
-import { runAutostartTunnels, formatAutostartSummary, AutostartSummary } from './autostart'
+import { runAutostartTunnels, formatAutostartSummary, AutostartSummary, restartAuthGateProxy } from './autostart'
 import { readDesktopSettings, applyLoginItemSettings, watchDesktopSettings } from './settings'
 import {
   initUpdater,
@@ -33,6 +33,11 @@ let autostartRetryTimer: NodeJS.Timeout | null = null
 // waiting for the installer: no window exists yet, so remember to show it.
 let showWindowWhenReady = false
 let lastStartingToastAt = 0
+// False until bootstrap has waited out any running installer and started the server.
+// The tray exists earlier (so there is a tooltip to read), but its action items stay
+// disabled meanwhile: Start/Stop/Autostart tunnels while the installer is still writing
+// the app folder would run half-written scripts and pop an error dialog on failure.
+let bootstrapReady = false
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -90,7 +95,7 @@ async function bootstrap() {
       showToast('Tunnel Manager', 'กำลังติดตั้งอัปเดตอยู่ — แอปจะเปิดเองเมื่อติดตั้งเสร็จ ไม่ต้องทำอะไร')
     }
   })
-  reportInterruptedInstall()
+  const installOutcome = reportInterruptedInstall()
   try {
     const { url } = await startServer()
     serverUrl = url
@@ -106,6 +111,8 @@ async function bootstrap() {
   watchDesktopSettings(settings => applyLoginItemSettings(settings))
 
   createWindow(shouldStartHidden() && !showWindowWhenReady)
+  bootstrapReady = true
+  rebuildTrayMenu()
   tray?.setToolTip('Tunnel Manager')
   initUpdater(tray, version => {
     downloadedUpdateVersion = version
@@ -113,8 +120,33 @@ async function bootstrap() {
   })
   pollUpdateRequests()
   startPeriodicChecks()
+  // Right after a verified update the detached auth-gate proxy is still the OLD code
+  // (it outlives the app and the installer): swap it before autostart, which would
+  // otherwise just report "already running". Once per update — the install marker
+  // that says "success" is consumed above and never seen again.
+  if (installOutcome === 'success') await restartGateAfterUpdate()
   autostartTunnelsIfEnabled()
   checkForUpdates()
+}
+
+const GATE_RESTART_RETRY_MS = 30_000
+const GATE_RESTART_MAX_RETRIES = 5
+
+// A failed restart leaves gated tunnels answering 502 (never open — their ingress points
+// at the gate port), so keep trying for a while and say so if it never works.
+async function restartGateAfterUpdate(attempt = 0): Promise<void> {
+  try {
+    const r = await restartAuthGateProxy()
+    log(`[main] auth gate after update: ${r.restarted ? `restarted (pid ${r.oldPid ?? '-'} -> ${r.newPid ?? '?'})` : `not needed (${r.reason})`}`)
+  } catch (err) {
+    log(`[main] auth gate restart after update failed (attempt ${attempt + 1}/${GATE_RESTART_MAX_RETRIES + 1}): ${(err as Error).message}`)
+    if (attempt >= GATE_RESTART_MAX_RETRIES) {
+      showToast('Tunnel Manager', 'เริ่ม Auth gate ใหม่หลังอัปเดตไม่สำเร็จ — เว็บที่ตั้งรหัสผ่านจะตอบ error จนกว่าจะแก้ (ดู desktop.log)')
+      return
+    }
+    if (quitting) return
+    setTimeout(() => void restartGateAfterUpdate(attempt + 1), GATE_RESTART_RETRY_MS)
+  }
 }
 
 // --hidden is how we relaunch ourselves as a Windows/Linux login item (passed
@@ -160,21 +192,27 @@ function createTray() {
   tray = new Tray(path.join(__dirname, '..', 'build', 'tray.png'))
   tray.setToolTip('Tunnel Manager')
   rebuildTrayMenu()
-  tray.on('click', () => {
-    mainWindow?.show()
-    mainWindow?.focus()
-  })
+  tray.on('click', showMainWindow)
 }
 
-function rebuildTrayMenu(busy = false) {
+// Before the window exists (still waiting for the installer / starting the server)
+// there is nothing to show yet: remember the wish, createWindow honours it.
+function showMainWindow() {
+  if (!mainWindow) {
+    showWindowWhenReady = true
+    return
+  }
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function rebuildTrayMenu(actionBusy = false) {
   if (!tray) return
+  const busy = actionBusy || !bootstrapReady
   const menu = Menu.buildFromTemplate([
     {
       label: 'Show Tunnel Manager',
-      click: () => {
-        mainWindow?.show()
-        mainWindow?.focus()
-      },
+      click: showMainWindow,
     },
     {
       label: 'Check for Updates…',
@@ -223,6 +261,7 @@ function rebuildTrayMenu(busy = false) {
 }
 
 async function runTrayAction(label: string, action: () => Promise<void>) {
+  if (!bootstrapReady) return
   rebuildTrayMenu(true)
   try {
     await action()
