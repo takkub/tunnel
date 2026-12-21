@@ -18,23 +18,20 @@
 // instead (this app only ever binds to localhost/127.0.0.1 for direct use —
 // anything else reached us through the tunnel, which is always TLS).
 function isLoopbackHost(host) {
-  // Strip a port suffix without mangling a bare/bracketed IPv6 address:
-  // '[::1]:8888' -> '::1' (bracketed form always carries a port here),
-  // 'localhost:8888' -> 'localhost' (exactly one colon = host:port), but
-  // a bare '::1' (no brackets, no port) has 2+ colons and must pass through
-  // untouched, or naively splitting on ':' would take '' and never match.
-  let hostname = host
-  if (host.startsWith('[')) {
-    hostname = host.slice(1, host.indexOf(']'))
-  } else if (host.split(':').length === 2) {
-    hostname = host.split(':')[0]
-  }
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+  // Strict allow-list, not a parser: the whole value must be exactly
+  // localhost / 127.0.0.1 / [::1] with an optional :port. Anything else —
+  // 'localhost.', '127.1', 'localhost:1@evil.com', a comma list, whitespace —
+  // is "not loopback" (default-deny); this feeds an auth bypass, so a
+  // lenient parse that splits on ':' and ignores the tail is a hole.
+  // (bare '::1' is kept for resolveOrigin's internal-host fallback.)
+  if (typeof host !== 'string') return false
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) || host === '::1'
 }
 
-// The public-facing host a client actually reached this server through —
-// same signal resolveOrigin() and proxy.ts's DESKTOP_MODE gate both key
-// off of, kept in one place so they can't drift apart.
+// The public-facing host a client says it reached this server through. Only
+// for building redirect URLs (resolveOrigin) — x-forwarded-host is whatever
+// the client sent, so it must NEVER feed an access decision; the DESKTOP_MODE
+// gate uses desktop-gate.js's isDirectLoopbackRequest() on the raw Host.
 function resolveHost(headers, internalHost) {
   return headers.get('x-forwarded-host') || headers.get('host') || internalHost
 }

@@ -43,29 +43,19 @@ test('resolveOrigin falls back to the internal host when no Host header is prese
   assert.equal(origin, 'http://localhost:8888');
 });
 
-// proxy.ts's DESKTOP_MODE-without-ADMIN_PASSWORD bypass gates on
-// isLoopbackHost(resolveHost(...)) — same helpers resolveOrigin uses, tested
-// directly here since proxy.ts itself pulls in next/server.
-test('resolveHost/isLoopbackHost: a direct localhost request is treated as loopback (desktop bypass applies)', () => {
-  const headers = new Headers({ host: 'localhost:8888' });
-  const host = resolveHost(headers, 'localhost:8888');
-  assert.equal(isLoopbackHost(host), true);
+// resolveHost/resolveOrigin only build redirect URLs. proxy.ts's
+// DESKTOP_MODE-without-ADMIN_PASSWORD bypass must NOT use them — it trusts the
+// raw Host only (desktop-gate.test.js covers the X-Forwarded-Host spoof).
+test('isLoopbackHost: exactly localhost / 127.0.0.1 / [::1] with an optional port', () => {
+  for (const host of ['localhost', 'localhost:8888', '127.0.0.1:8888', '[::1]:8888', '[::1]', '::1', 'LOCALHOST:1']) {
+    assert.equal(isLoopbackHost(host), true, host);
+  }
+  for (const host of ['tunnels.sabuytube.xyz', 'localhost.', 'localhost:1@evil.com', '127.0.0.1,evil.com', '127.1', '', undefined]) {
+    assert.equal(isLoopbackHost(host), false, String(host));
+  }
 });
 
-test('resolveHost/isLoopbackHost: a request over a cloudflared tunnel is not loopback (desktop bypass must not apply)', () => {
-  const headers = new Headers({ host: 'tunnels.sabuytube.xyz' });
-  const host = resolveHost(headers, 'localhost:8888');
-  assert.equal(isLoopbackHost(host), false);
-});
-
-test('resolveHost/isLoopbackHost: a spoofed X-Forwarded-Host still overrides Host, and a tunnel domain there is not loopback', () => {
+test('resolveHost still prefers x-forwarded-host (redirect URLs only); a tunnel domain there is not loopback', () => {
   const headers = new Headers({ host: 'localhost:8888', 'x-forwarded-host': 'tunnels.sabuytube.xyz' });
-  const host = resolveHost(headers, 'localhost:8888');
-  assert.equal(isLoopbackHost(host), false);
-});
-
-test('resolveHost/isLoopbackHost: 127.0.0.1 and both ::1 forms are loopback too', () => {
-  assert.equal(isLoopbackHost(resolveHost(new Headers({ host: '127.0.0.1:8888' }), 'localhost:8888')), true);
-  assert.equal(isLoopbackHost(resolveHost(new Headers({ host: '[::1]:8888' }), 'localhost:8888')), true);
-  assert.equal(isLoopbackHost('::1'), true);
+  assert.equal(isLoopbackHost(resolveHost(headers, 'localhost:8888')), false);
 });

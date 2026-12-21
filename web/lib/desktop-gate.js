@@ -2,9 +2,11 @@
 // next/server) so scripts/__tests__ can drive the real logic.
 //
 // 'continue' — fall through to the normal session-cookie gate
-// 'bypass'   — desktop app, no admin password, request arrived over loopback
-// 'forbid'   — desktop app, no admin password, request arrived via the tunnel
-//              (or the password could not be read — fail closed)
+// 'bypass'   — desktop app, no admin password, request is a direct loopback
+//              connection (see isDirectLoopbackRequest)
+// 'forbid'   — desktop app, no admin password, anything else — via the tunnel,
+//              or merely not provably direct (or the password could not be
+//              read — fail closed)
 //
 // The password is read through getEnvValue() (process.env first, then the
 // mtime-cached <dataDir>/.env), not process.env alone: a password set at
@@ -17,7 +19,48 @@
 const { getEnvValue } = require('./env-file');
 const { isLoopbackHost } = require('./redirect-origin');
 
-function evaluateDesktopGate({ desktopMode, host, dataDir }) {
+// "Is this request provably a direct local connection?" — the only thing the
+// no-password bypass may rest on. Default-deny: every header a client could
+// forge to look local, or that proves a proxy sat in between, fails it.
+//
+// Trust boundary: all request headers are client-controlled, so the decision
+// is made on the raw Host plus the *absence* of proxy evidence — never on
+// x-forwarded-host (a tunnel client sending `Host: public` +
+// `X-Forwarded-Host: localhost` used to read as loopback and got in without
+// a login). What Next itself adds on a direct hit is measured, not assumed:
+// x-forwarded-for = the socket peer, x-forwarded-host = Host, x-forwarded-proto
+// = http, x-forwarded-port. So x-forwarded-* can't just be rejected outright
+// (the Electron window would lock itself out), but each one must be exactly
+// what Next would have written, and anything Next never writes — any cf-*
+// (cloudflared/Cloudflare always adds cf-connecting-ip, cf-ray), forwarded,
+// via, x-real-ip, true-client-ip, an unknown x-forwarded-* — is proxy proof.
+// Through the tunnel Cloudflare also appends the real client IP to
+// x-forwarded-for, so a forged `127.0.0.1` there still fails.
+const PROXY_EVIDENCE_HEADERS = ['forwarded', 'via', 'x-real-ip', 'true-client-ip', 'x-original-host', 'x-original-forwarded-for'];
+const NEXT_INJECTED = new Set(['x-forwarded-host', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-port']);
+
+function isLoopbackAddress(addr) {
+  const a = addr.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
+function isDirectLoopbackRequest(headers) {
+  const host = headers.get('host');
+  if (!host || !isLoopbackHost(host)) return false;
+  for (const [name] of headers) {
+    if (name.startsWith('cf-') || PROXY_EVIDENCE_HEADERS.includes(name)) return false;
+    if (name.startsWith('x-forwarded-') && !NEXT_INJECTED.has(name)) return false;
+  }
+  const xfh = headers.get('x-forwarded-host');
+  if (xfh !== null && xfh.toLowerCase() !== host.toLowerCase()) return false;
+  const xff = headers.get('x-forwarded-for');
+  if (xff !== null && !xff.split(',').every(isLoopbackAddress)) return false;
+  const xfp = headers.get('x-forwarded-proto');
+  if (xfp !== null && xfp.trim().toLowerCase() !== 'http') return false;
+  return true;
+}
+
+function evaluateDesktopGate({ desktopMode, headers, dataDir }) {
   if (!desktopMode) return 'continue';
   let configured;
   try {
@@ -26,7 +69,7 @@ function evaluateDesktopGate({ desktopMode, host, dataDir }) {
     return 'forbid';
   }
   if (configured) return 'continue';
-  return isLoopbackHost(host) ? 'bypass' : 'forbid';
+  return isDirectLoopbackRequest(headers) ? 'bypass' : 'forbid';
 }
 
-module.exports = { evaluateDesktopGate };
+module.exports = { evaluateDesktopGate, isDirectLoopbackRequest };
