@@ -549,7 +549,9 @@ test('restartNativeGate: a live pid whose command line is NOT this install\'s au
 test('restartNativeGate: our proxy (cmd wrapper line, mixed slashes/case) -> killed once, pid file dropped, new one started', () => {
   const { root, mod, pidFile } = enabledNativeRoot();
   fs.writeFileSync(pidFile, String(process.pid));
-  const script = path.join(root, 'scripts', 'auth-gate-proxy.js');
+  // The module's AUTH_GATE_PROXY_SCRIPT comes from __dirname, which Node resolves through symlinks
+  // (macOS tmpdir /var/... -> /private/var/...) — feed the same realpath form or the match fails.
+  const script = fs.realpathSync(path.join(root, 'scripts', 'auth-gate-proxy.js'));
   const calls = [];
   const r = mod.restartNativeGate({
     getCommandLine: () => `cmd.exe /c "set X=1 && "node.exe" "${script.replace(/\\/g, '/').toUpperCase()}" > "x.log" 2>&1"`,
