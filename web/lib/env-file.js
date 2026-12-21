@@ -56,8 +56,13 @@ function readEnvFileVars(dataDir) {
 
 // A real process.env value always wins over the file — same precedence as
 // scripts/settings-store.js / desktop/src/dotenv-env.js elsewhere in this repo.
+// An EMPTY process.env value (docker-compose `FOO=${FOO:-}`, a launcher that
+// exports `FOO=`) counts as not set and falls through to the file: every
+// caller already treats '' as "unset" (truthiness checks), so this only changes
+// the case where the file has a value that the empty env var used to hide.
 function getEnvValue(dataDir, key) {
-  if (process.env[key] !== undefined) return process.env[key];
+  const real = process.env[key];
+  if (real !== undefined && real !== '') return real;
   const value = readEnvFileVars(dataDir)[key];
   return value === undefined ? null : value;
 }

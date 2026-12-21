@@ -17,7 +17,6 @@
 // every tunnel request kept getting 403 until the app was restarted.
 'use strict';
 const { getEnvValue } = require('./env-file');
-const { isLoopbackHost } = require('./redirect-origin');
 
 // "Is this request provably a direct local connection?" — the only thing the
 // no-password bypass may rest on. Default-deny: every header a client could
@@ -36,8 +35,24 @@ const { isLoopbackHost } = require('./redirect-origin');
 // via, x-real-ip, true-client-ip, an unknown x-forwarded-* — is proxy proof.
 // Through the tunnel Cloudflare also appends the real client IP to
 // x-forwarded-for, so a forged `127.0.0.1` there still fails.
+//
+// Why a hop that strips headers (`Connection: cf-connecting-ip, cf-ray`) can't
+// help an attacker: the bypass needs the raw Host to be loopback. A tunnel
+// ingress rule keeps the public Host by default, so such a request is already
+// 'forbid' on Host alone — header stripping only matters if the operator sets
+// `httpHostHeader: localhost` on the tunnel (documented as unsafe in
+// desktop/README.md; set ADMIN_PASSWORD first).
 const PROXY_EVIDENCE_HEADERS = ['forwarded', 'via', 'x-real-ip', 'true-client-ip', 'x-original-host', 'x-original-forwarded-for'];
 const NEXT_INJECTED = new Set(['x-forwarded-host', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-port']);
+
+// The gate's own Host allow-list — deliberately NOT redirect-origin's
+// isLoopbackHost(), which also accepts a bare `::1` for resolveOrigin's
+// internal-host fallback. A real HTTP client always brackets an IPv6 literal
+// (`[::1]:8888`), so a bare `::1` Host is never a genuine local connection
+// and must not bypass. Exactly localhost / 127.0.0.1 / [::1] + optional port.
+function isLoopbackHostHeader(host) {
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host);
+}
 
 function isLoopbackAddress(addr) {
   const a = addr.trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -46,7 +61,7 @@ function isLoopbackAddress(addr) {
 
 function isDirectLoopbackRequest(headers) {
   const host = headers.get('host');
-  if (!host || !isLoopbackHost(host)) return false;
+  if (!host || !isLoopbackHostHeader(host)) return false;
   for (const [name] of headers) {
     if (name.startsWith('cf-') || PROXY_EVIDENCE_HEADERS.includes(name)) return false;
     if (name.startsWith('x-forwarded-') && !NEXT_INJECTED.has(name)) return false;
