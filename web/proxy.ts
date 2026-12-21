@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifySession } from './lib/auth'
-import { resolveOrigin, resolveHost } from './lib/redirect-origin'
+import { resolveOrigin } from './lib/redirect-origin'
 import { evaluateDesktopGate } from './lib/desktop-gate'
 import { TUNNEL_DATA_DIR } from './lib/paths'
 
@@ -17,16 +17,17 @@ const PUBLIC_PATTERNS = [
 export async function proxy(req: NextRequest) {
   // Desktop app, no ADMIN_PASSWORD configured: the OS login already gates
   // access to this machine, so the extra password gate is skipped — but only
-  // for requests that actually reached us over loopback. A request arriving
-  // via a cloudflared tunnel (Host is the public domain, not
-  // localhost/127.0.0.1/::1) must never fall through this bypass just
+  // for requests that are provably a direct loopback connection (raw Host is
+  // localhost/127.0.0.1/[::1] and no proxy/forwarding evidence — see
+  // isDirectLoopbackRequest; x-forwarded-host is never trusted for this). A
+  // request arriving via a cloudflared tunnel must never fall through this bypass just
   // because the desktop app forgot to configure ADMIN_PASSWORD, or anyone
   // who finds the tunnel URL gets in with no auth at all. The password is
   // re-read per request, so setting it for the first time takes effect
   // without an app restart.
   const gate = evaluateDesktopGate({
     desktopMode: process.env.DESKTOP_MODE === '1',
-    host: resolveHost(req.headers, req.nextUrl.host),
+    headers: req.headers,
     dataDir: TUNNEL_DATA_DIR,
   })
   if (gate === 'bypass') return NextResponse.next()

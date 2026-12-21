@@ -51,11 +51,14 @@ Next server (`src/server.ts`), and the tray/autostart scripts
 `scripts/web-serve.js`'s native-mode convention.
 
 With `DESKTOP_MODE=1` and no `ADMIN_PASSWORD` set, the web login is skipped
-for loopback requests only (see `web/middleware.ts` +
-`web/lib/redirect-origin.js`'s `isLoopbackHost`) — the OS login already gates
-the machine for someone sitting at it. A request whose Host (or
-`X-Forwarded-Host`) is not `localhost`/`127.0.0.1`/`::1` — i.e. anything
-arriving over a public cloudflared tunnel — gets a `403` instead of a free
+for direct loopback requests only (see `web/proxy.ts` +
+`web/lib/desktop-gate.js`'s `isDirectLoopbackRequest`) — the OS login already
+gates the machine for someone sitting at it. "Direct" means the raw `Host` is
+exactly `localhost`/`127.0.0.1`/`[::1]` and the request carries no sign of a
+proxy (`cf-*`, `Forwarded`, a non-loopback `X-Forwarded-For`, an
+`X-Forwarded-Host` that differs from `Host`, …); `X-Forwarded-Host` is never
+trusted to decide this. Anything else — i.e. anything arriving over a public
+cloudflared tunnel — gets a `403` instead of a free
 pass, even with no `ADMIN_PASSWORD` configured; set `ADMIN_PASSWORD` before
 exposing the app via a tunnel. Setting `ADMIN_PASSWORD` always enforces the
 password gate regardless of how the request arrived.
