@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { verifySession } from './lib/auth'
-import { resolveOrigin, resolveHost, isLoopbackHost } from './lib/redirect-origin'
+import { resolveOrigin, resolveHost } from './lib/redirect-origin'
+import { evaluateDesktopGate } from './lib/desktop-gate'
+import { TUNNEL_DATA_DIR } from './lib/paths'
 
 // _next/static, _next/image, favicon.ico are excluded by the matcher config below
 const PUBLIC_PATTERNS = [
@@ -9,17 +11,26 @@ const PUBLIC_PATTERNS = [
   /^\/api\/auth\/logout$/,
 ]
 
-export async function middleware(req: NextRequest) {
+// Next 16 "proxy" (formerly middleware.ts): always the Node.js runtime, so it
+// shares process.env and the filesystem with the API routes — see
+// lib/desktop-gate.js for why that matters here.
+export async function proxy(req: NextRequest) {
   // Desktop app, no ADMIN_PASSWORD configured: the OS login already gates
   // access to this machine, so the extra password gate is skipped — but only
   // for requests that actually reached us over loopback. A request arriving
   // via a cloudflared tunnel (Host is the public domain, not
   // localhost/127.0.0.1/::1) must never fall through this bypass just
   // because the desktop app forgot to configure ADMIN_PASSWORD, or anyone
-  // who finds the tunnel URL gets in with no auth at all.
-  if (process.env.DESKTOP_MODE === '1' && !process.env.ADMIN_PASSWORD) {
-    const host = resolveHost(req.headers, req.nextUrl.host)
-    if (isLoopbackHost(host)) return NextResponse.next()
+  // who finds the tunnel URL gets in with no auth at all. The password is
+  // re-read per request, so setting it for the first time takes effect
+  // without an app restart.
+  const gate = evaluateDesktopGate({
+    desktopMode: process.env.DESKTOP_MODE === '1',
+    host: resolveHost(req.headers, req.nextUrl.host),
+    dataDir: TUNNEL_DATA_DIR,
+  })
+  if (gate === 'bypass') return NextResponse.next()
+  if (gate === 'forbid') {
     return new NextResponse('Forbidden: set ADMIN_PASSWORD before exposing this app via a tunnel', { status: 403 })
   }
 
@@ -36,7 +47,7 @@ export async function middleware(req: NextRequest) {
   const loginUrl = req.nextUrl.clone()
   loginUrl.pathname = '/login'
   // NextResponse.redirect() requires an absolute URL (a relative Location
-  // header crashes Next 14's middleware runtime with ERR_INVALID_URL), so we
+  // header crashes Next's proxy runtime with ERR_INVALID_URL), so we
   // build one from the request's forwarded/Host headers rather than Next's
   // own view of this request's origin (this server's internal host:port) —
   // that's not the public hostname a client actually reached us through

@@ -33,7 +33,7 @@ function isLoopbackHost(host) {
 }
 
 // The public-facing host a client actually reached this server through —
-// same signal resolveOrigin() and middleware.ts's DESKTOP_MODE gate both key
+// same signal resolveOrigin() and proxy.ts's DESKTOP_MODE gate both key
 // off of, kept in one place so they can't drift apart.
 function resolveHost(headers, internalHost) {
   return headers.get('x-forwarded-host') || headers.get('host') || internalHost
