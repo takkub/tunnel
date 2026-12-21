@@ -23,7 +23,8 @@ function isLoopbackHost(host) {
   // 'localhost.', '127.1', 'localhost:1@evil.com', a comma list, whitespace —
   // is "not loopback" (default-deny); this feeds an auth bypass, so a
   // lenient parse that splits on ':' and ignores the tail is a hole.
-  // (bare '::1' is kept for resolveOrigin's internal-host fallback.)
+  // (bare '::1' is kept for resolveOrigin's internal-host fallback ONLY —
+  // the DESKTOP_MODE gate has its own stricter allow-list in desktop-gate.js.)
   if (typeof host !== 'string') return false
   return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) || host === '::1'
 }

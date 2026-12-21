@@ -63,6 +63,18 @@ pass, even with no `ADMIN_PASSWORD` configured; set `ADMIN_PASSWORD` before
 exposing the app via a tunnel. Setting `ADMIN_PASSWORD` always enforces the
 password gate regardless of how the request arrived.
 
+**Never expose the web UI through any proxy or tunnel before setting an admin
+password.** The no-password bypass can only tell a request is local from the
+raw `Host` plus the absence of proxy headers. So don't point a tunnel's
+ingress at the web UI with `httpHostHeader: localhost` (or any proxy that
+rewrites `Host` to `localhost`/`127.0.0.1` and adds no `Forwarded` /
+`X-Forwarded-*` / `cf-*` header — e.g. a local nginx/Caddy with a hand-written
+`proxy_set_header Host localhost`) while no password is set: that request is
+indistinguishable from a direct local one and gets in with no login. By
+default cloudflared keeps the public `Host`, so a tunnel request stays `403`
+even if a hop strips `cf-*` headers (`Connection: cf-connecting-ip, cf-ray`).
+A bare `::1` Host (no brackets) is never treated as local.
+
 ## Launch at login / autostart tunnels
 
 The web UI's Settings page writes `desktop.launchAtLogin` and

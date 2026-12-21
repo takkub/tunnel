@@ -69,6 +69,21 @@ test('empty password value counts as not set', (t) => {
   assert.equal(evaluateDesktopGate({ desktopMode: true, headers: PUBLIC, dataDir }), 'forbid');
 });
 
+// Regression: an empty ADMIN_PASSWORD exported into process.env (docker-compose
+// `${ADMIN_PASSWORD:-}`, a launcher's `ADMIN_PASSWORD=`) used to shadow the
+// password in <dataDir>/.env, so the gate saw "no password" while the login
+// route (same getEnvValue) and the file disagreed with what the user set.
+test('empty process.env ADMIN_PASSWORD does not hide the password in .env', (t) => {
+  withoutAdminPassword(t);
+  const dataDir = makeDataDir();
+  process.env.ADMIN_PASSWORD = '';
+  fs.writeFileSync(path.join(dataDir, '.env'), 'ADMIN_PASSWORD=correct-horse-9\n');
+  assert.equal(evaluateDesktopGate({ desktopMode: true, headers: PUBLIC, dataDir }), 'continue');
+  fs.rmSync(path.join(dataDir, '.env'));
+  __resetCacheForTests(dataDir);
+  assert.equal(evaluateDesktopGate({ desktopMode: true, headers: PUBLIC, dataDir }), 'forbid');
+});
+
 test('unreadable .env fails closed, even for loopback', (t) => {
   withoutAdminPassword(t);
   const dataDir = makeDataDir();
@@ -113,7 +128,7 @@ test('no password: malformed / lookalike Host values never bypass', (t) => {
   for (const host of [
     undefined, '', 'localhost.', '127.1', '0x7f.1', '2130706433', '127.0.0.1.x.example.com',
     'localhost.x.example.com', 'localhost:1@x.example.com', 'x.example.com@localhost', '127.0.0.1,x.example.com',
-    'localhost:abc', 'localhost:', 'localhost:123456', '[::1', '::1:8888', '[::2]', '0.0.0.0',
+    'localhost:abc', 'localhost:', 'localhost:123456', '[::1', '::1', '::1:8888', '[::2]', '0.0.0.0',
   ]) {
     const headers = h(host === undefined ? {} : { host });
     assert.equal(evaluateDesktopGate({ desktopMode: true, headers, dataDir }), 'forbid', JSON.stringify(host));
