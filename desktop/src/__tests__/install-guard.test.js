@@ -10,6 +10,7 @@ const {
   clearInstallMarker,
   consumeInstallMarker,
   buildGuardScript,
+  guardEnv,
   writeGuardScript,
   GUARD_SPAWN_OPTIONS,
   guardSpawnArgs,
@@ -18,9 +19,33 @@ const {
 } = require('../install-guard');
 const { spawn } = require('child_process');
 
-function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-install-guard-'));
+// Every dir a test makes is removed afterwards (they used to pile up in %TEMP%).
+const madeDirs = [];
+function tmpDir(prefix = 'tunnel-install-guard-') {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  madeDirs.push(d);
+  return d;
 }
+// fs.rmSync({recursive}) silently left dirs named with `& % ^ !` and Thai letters
+// behind on Windows, so walk the tree by hand. Guards from the executed tests may
+// still hold their cwd for a few seconds: keep retrying.
+function removeTree(p) {
+  let st;
+  try { st = fs.lstatSync(p); } catch { return; }
+  if (st.isDirectory()) {
+    for (const e of fs.readdirSync(p)) removeTree(path.join(p, e));
+    fs.rmdirSync(p);
+  } else {
+    fs.unlinkSync(p);
+  }
+}
+test.after(async () => {
+  for (const d of madeDirs) {
+    for (let i = 0; i < 40 && fs.existsSync(d); i++) {
+      try { removeTree(d); } catch { await new Promise(r => setTimeout(r, 300)); }
+    }
+  }
+});
 
 test('consumeInstallMarker: no marker -> none', () => {
   assert.deepEqual(consumeInstallMarker(tmpDir(), '1.1.16'), { outcome: 'none', marker: null });
@@ -58,35 +83,36 @@ test('clearInstallMarker: removes the marker, tolerates absence', () => {
 });
 
 test('buildGuardScript: waits on marker + installer, relaunches via explorer only while marker remains, never kills the installer', () => {
-  const script = buildGuardScript({
-    exePath: 'C:\\Users\\a b\\Tunnel Manager.exe',
-    installerImage: 'tunnel-1.1.18-win-x64.exe',
-    markerFile: 'C:\\data\\update-install-pending.json',
-  });
+  const script = buildGuardScript();
   assert.match(script, /^@echo off\r\n/);
-  assert.match(script, /if not exist "C:\\data\\update-install-pending\.json" exit \/b 0/);
-  assert.match(script, /tasklist\.exe \/FI "IMAGENAME eq tunnel-1\.1\.18-win-x64\.exe"/);
+  assert.match(script, /if not exist "%TUNNEL_GUARD_MARKER%" exit \/b 0/);
+  assert.match(script, /tasklist\.exe \/FI "IMAGENAME eq %TUNNEL_GUARD_IMAGE%"/);
   // every external command is a %SystemRoot% full path — a bare `find` resolved to Git's GNU find and hung the guard
   for (const line of script.split('\r\n')) {
     assert.doesNotMatch(line, /(^|[|&] *)(find|ping|tasklist|explorer)(\.exe)? /i, line);
   }
-  assert.match(script, /explorer\.exe "C:\\Users\\a b\\Tunnel Manager\.exe"/);
+  assert.match(script, /set "TUNNEL_GUARD_LAUNCHER=%SystemRoot%\\explorer\.exe"/);
+  assert.match(script, /^%TUNNEL_GUARD_LAUNCHER% "%TUNNEL_GUARD_EXE%"$/m);
   assert.doesNotMatch(script, /taskkill/);
   // no `a | b` pipelines: they hung forever under a detached, console-less cmd.exe
   assert.doesNotMatch(script, /\|/);
   // the marker is re-checked right before the relaunch
-  const relaunchAt = script.indexOf('explorer.exe');
+  const relaunchAt = script.indexOf('%TUNNEL_GUARD_LAUNCHER% "');
   assert.ok(script.lastIndexOf('if not exist', relaunchAt) > script.indexOf(':installerdone'));
 });
 
-test('buildGuardScript: strips double quotes from interpolated values (no cmd injection via path)', () => {
-  const script = buildGuardScript({ exePath: 'C:\\a"&calc&"\\x.exe', installerImage: 'i.exe', markerFile: 'm.json' });
-  assert.doesNotMatch(script, /calc"/);
+test('buildGuardScript: static ASCII — no path is ever written into the script (cmd parses & % ^ ! and OEM code pages)', () => {
+  const script = buildGuardScript();
+  assert.match(script, /^[\x00-\x7f]*$/);
+  assert.doesNotMatch(script, /[A-Za-z]:\\/); // no drive-letter path (only %SystemRoot%-relative ones)
+  const env = guardEnv({ exePath: 'C:\\Users\\a&b %x%\\App.exe', installerImage: 'i.exe', markerFile: 'C:\\d\\m.json' });
+  assert.deepEqual(env, { TUNNEL_GUARD_EXE: 'C:\\Users\\a&b %x%\\App.exe', TUNNEL_GUARD_IMAGE: 'i.exe', TUNNEL_GUARD_MARKER: 'C:\\d\\m.json' });
+  assert.equal(guardEnv({ exePath: 'e', installerImage: 'i', markerFile: 'm', relaunchWith: 'call' }).TUNNEL_GUARD_LAUNCHER, 'call');
 });
 
 test('writeGuardScript: writes under <dataDir>/runtime', () => {
   const dir = tmpDir();
-  const file = writeGuardScript(dir, { exePath: 'e.exe', installerImage: 'i.exe', markerFile: 'm.json' });
+  const file = writeGuardScript(dir);
   assert.equal(file, path.join(dir, 'runtime', 'relaunch-guard.cmd'));
   assert.ok(fs.readFileSync(file, 'utf8').includes('explorer.exe'));
 });
@@ -104,15 +130,22 @@ test('GUARD_SPAWN_OPTIONS: hidden, never detached (detached = console-less cmd =
 });
 
 test('guardSpawnArgs: stage-1 cmd launches the real guard through `start /b` (survives the kill-on-close job)', () => {
-  assert.deepEqual(guardSpawnArgs('C:\\a b\\g.cmd'), ['/c', 'start', '', '/b', 'cmd.exe', '/c', 'C:\\a b\\g.cmd']);
+  assert.deepEqual(guardSpawnArgs('g.cmd', 'cmd.exe'), ['/c', 'start', '', '/b', 'cmd.exe', '/c', '.\\g.cmd']);
 });
 
-test('spawnGuard: spawns cmd.exe with the shared options and unrefs it', () => {
+test('spawnGuard: bare script name on the command line, folder via cwd, paths via env, shared options, unref', () => {
   const calls = [];
   const child = { unref: () => calls.push('unref') };
-  const r = spawnGuard('g.cmd', (...a) => { calls.push(a); return child; });
+  const dir = 'C:\\Users\\a&b %x% (y)\\runtime';
+  const r = spawnGuard(path.win32.join(dir, 'g.cmd'), { TUNNEL_GUARD_EXE: 'e' }, (...a) => { calls.push(a); return child; });
   assert.equal(r, child);
-  assert.deepEqual(calls[0], ['cmd.exe', guardSpawnArgs('g.cmd'), GUARD_SPAWN_OPTIONS]);
+  const [, args, opts] = calls[0];
+  assert.deepEqual(args.slice(-2), ['/c', '.\\g.cmd']); // no path on the command line
+  assert.ok(!args.some(a => /[&%]/.test(a)), 'special characters leaked into argv');
+  assert.equal(opts.cwd, path.dirname(path.win32.join(dir, 'g.cmd')));
+  assert.equal(opts.env.TUNNEL_GUARD_EXE, 'e');
+  assert.equal(opts.windowsHide, GUARD_SPAWN_OPTIONS.windowsHide);
+  assert.equal(opts.stdio, GUARD_SPAWN_OPTIONS.stdio);
   assert.equal(calls[1], 'unref');
 });
 
@@ -138,9 +171,28 @@ test('waitForInstallerExit: polls the marker\'s installer image until it exits',
 test('waitForInstallerExit: gives up after maxMs', async () => {
   const dir = tmpDir();
   writeInstallMarker(dir, { fromVersion: '1', toVersion: '2', installerPath: 'tunnel-2-win-x64.exe' });
-  const r = await waitForInstallerExit(dir, { isRunning: async () => true, sleep: async () => {}, maxMs: 6000, pollMs: 2000 });
+  let t = 0;
+  const r = await waitForInstallerExit(dir, { isRunning: async () => true, sleep: async ms => { t += ms; }, maxMs: 6000, pollMs: 2000, now: () => t });
   assert.equal(r.timedOut, true);
   assert.equal(r.waitedMs, 6000);
+});
+
+test('waitForInstallerExit: counts real elapsed time, including slow isRunning (tasklist) calls', async () => {
+  const dir = tmpDir();
+  writeInstallMarker(dir, { fromVersion: '1', toVersion: '2', installerPath: 'tunnel-2-win-x64.exe' });
+  let t = 0;
+  // each poll costs 4s (slow tasklist) on top of the 2s sleep: 6s per round, so 10s budget is gone after 2 rounds
+  const r = await waitForInstallerExit(dir, { isRunning: async () => { t += 4000; return true; }, sleep: async ms => { t += ms; }, maxMs: 10000, pollMs: 2000, now: () => t });
+  assert.equal(r.timedOut, true);
+  assert.ok(r.waitedMs >= 10000 && r.waitedMs < 20000, String(r.waitedMs));
+});
+
+test('waitForInstallerExit: onWait fires once, when the installer is first seen running', async () => {
+  const dir = tmpDir();
+  writeInstallMarker(dir, { fromVersion: '1', toVersion: '2', installerPath: 'tunnel-2-win-x64.exe' });
+  let n = 3; const seen = [];
+  await waitForInstallerExit(dir, { isRunning: async () => n-- > 0, sleep: async () => {}, onWait: img => seen.push(img) });
+  assert.deepEqual(seen, ['tunnel-2-win-x64.exe']);
 });
 
 // Executes the real guard script (cmd.exe, tasklist, find, ping). The script text
@@ -148,27 +200,29 @@ test('waitForInstallerExit: gives up after maxMs', async () => {
 // The fake "installer" is a copy of ping.exe under a unique image name.
 const winOnly = { skip: process.platform !== 'win32' ? 'Windows-only: runs the cmd.exe relaunch guard' : false };
 
-function runGuard({ installerSec, spawnInstaller = true, dropMarkerAfterMs = null, waitAfterMs }) {
-  const dir = tmpDir();
+function runGuard({ installerSec, spawnInstaller = true, dropMarkerAfterMs = null, waitAfterMs, dirPrefix }) {
+  const dir = tmpDir(dirPrefix);
   const image = `tunnel-guardtest-${process.pid}-${Math.random().toString(36).slice(2, 8)}.exe`;
   const sysRoot = process.env.SystemRoot || 'C:\\Windows';
   const imagePath = path.join(dir, image);
   const relaunched = path.join(dir, 'relaunched.txt');
-  const fakeApp = path.join(dir, 'fakeapp.cmd');
-  fs.writeFileSync(fakeApp, `@echo off\r\necho relaunched>"${relaunched}"\r\n`);
+  const fakeApp = path.join(dir, 'fakeapp.js');
+  // the stand-in "app" (started as `node <path>`) records that it was started, with the path it received
+  fs.writeFileSync(fakeApp, "require('fs').writeFileSync(require('path').join(__dirname, 'relaunched.txt'), process.argv[1])\n");
   const markerFile = writeInstallMarker(dir, { fromVersion: '1', toVersion: '2', installerPath: imagePath }) && getMarkerPath(dir);
-  const script = writeGuardScript(dir, { exePath: fakeApp, installerImage: image, markerFile, firstCheckSec: 1, graceSec: 1, relaunchWith: 'call' });
+  const script = writeGuardScript(dir, { firstCheckSec: 1, graceSec: 1 });
   let installerExitedAt = null;
   if (spawnInstaller) {
     fs.copyFileSync(path.join(sysRoot, 'System32', 'ping.exe'), imagePath);
     const inst = spawn(imagePath, ['-n', String(installerSec + 1), '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
     inst.on('exit', () => { installerExitedAt = Date.now(); });
   }
-  spawnGuard(script);
+  // (`call` would re-expand %..% in the path — not what explorer.exe does — so the launcher is node)
+  spawnGuard(script, { ...guardEnv({ exePath: fakeApp, installerImage: image, markerFile, relaunchWith: 'node' }), PATH: path.dirname(process.execPath) + ';' + process.env.PATH });
   if (dropMarkerAfterMs != null) setTimeout(() => clearInstallMarker(dir), dropMarkerAfterMs);
   return new Promise(resolve => setTimeout(() => {
     const did = fs.existsSync(relaunched);
-    resolve({ relaunched: did, relaunchedAt: did ? fs.statSync(relaunched).mtimeMs : null, installerExitedAt, dir });
+    resolve({ relaunched: did, relaunchedAt: did ? fs.statSync(relaunched).mtimeMs : null, receivedPath: did ? fs.readFileSync(relaunched, 'utf8') : null, fakeApp, installerExitedAt, dir });
   }, waitAfterMs));
 }
 
@@ -186,5 +240,21 @@ test('relaunch guard (executed): installer already gone, marker present -> relau
 
 test('relaunch guard (executed): marker consumed by a new instance -> never relaunches', winOnly, async () => {
   const r = await runGuard({ installerSec: 6, dropMarkerAfterMs: 2000, waitAfterMs: 12000 });
+  assert.equal(r.relaunched, false);
+});
+
+// A Windows user name (=> %APPDATA%, the data dir) can hold & % ^ ! ( ) spaces and
+// non-ASCII letters. cmd.exe broke on `&`/`%` before (the guard silently never ran).
+const NASTY = 'tg a&b %PATH% (x) ^ !y! \u0e44\u0e17\u0e22 \u00e9-';
+test('relaunch guard (executed): data dir with & % ^ ! ( ) spaces and Thai/accented letters -> still waits for the installer, then relaunches', winOnly, async () => {
+  const r = await runGuard({ installerSec: 6, waitAfterMs: 16000, dirPrefix: NASTY });
+  assert.ok(/[&%^!()]/.test(r.dir) && /\u0e44/.test(r.dir), r.dir);
+  assert.equal(r.relaunched, true, 'guard never relaunched in: ' + r.dir);
+  assert.equal(r.receivedPath, r.fakeApp, 'the launcher got a mangled exe path');
+  assert.ok(r.relaunchedAt > r.installerExitedAt, `relaunched ${r.installerExitedAt - r.relaunchedAt}ms BEFORE the installer exited`);
+});
+
+test('relaunch guard (executed, nasty dir): marker consumed -> never relaunches', winOnly, async () => {
+  const r = await runGuard({ installerSec: 6, dropMarkerAfterMs: 2000, waitAfterMs: 12000, dirPrefix: NASTY });
   assert.equal(r.relaunched, false);
 });
