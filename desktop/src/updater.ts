@@ -12,7 +12,7 @@ import { TUNNEL_DATA_DIR, stopServer } from './server'
 import { readUpdateRequest, writeUpdateStatus, clearUpdateRequest } from './update-status'
 import { appendLog } from './log'
 import { findPendingInstaller, buildInstallerArgs, getAppCacheBase } from './updater-pending'
-import { writeInstallMarker, clearInstallMarker, consumeInstallMarker, writeGuardScript, spawnGuard, waitForInstallerExit } from './install-guard'
+import { writeInstallMarker, clearInstallMarker, consumeInstallMarker, writeGuardScript, guardEnv, spawnGuard, waitForInstallerExit } from './install-guard'
 
 const POLL_INTERVAL_MS = 2000
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
@@ -207,6 +207,7 @@ export function installUpdate(): void {
   if (hasDownloadedUpdate) {
     installerSpawned = false
     prepareInstall(downloadedFile)
+    announceInstalling()
     const onInstallError = (err: Error) => {
       log(`[updater] quitAndInstall reported an error, trying pending-installer fallback: ${err.message}`)
       abortInstall()
@@ -256,17 +257,26 @@ function prepareInstall(installerPath: string | null): void {
     log(`[updater] install marker written (from v${app.getVersion()} to v${downloadedVersion ?? '?'}, installer ${installerPath ?? 'unknown'})`)
     if (process.platform === 'win32') {
       const installerImage = installerPath ? path.basename(installerPath) : `tunnel-${downloadedVersion}-win-x64.exe`
-      const script = writeGuardScript(TUNNEL_DATA_DIR, {
-        exePath: process.execPath,
-        installerImage,
-        markerFile: path.join(TUNNEL_DATA_DIR, 'update-install-pending.json'),
-      })
-      const guard = spawnGuard(script)
+      const script = writeGuardScript(TUNNEL_DATA_DIR)
+      const guard = spawnGuard(
+        script,
+        guardEnv({ exePath: process.execPath, installerImage, markerFile: path.join(TUNNEL_DATA_DIR, 'update-install-pending.json') })
+      )
       log(`[updater] relaunch guard started (pid ${guard.pid}, ${script})`)
     }
   } catch (err) {
     log(`[updater] could not prepare install safety net (continuing anyway): ${(err as Error).message}`)
   }
+}
+
+// The app is closed for ~2-3 minutes while the silent installer works (measured
+// 2m25s-2m35s on the affected machine) and nothing of ours is alive to show it, so
+// the only chance to say "this is an update, it comes back by itself" is a
+// toast right before quitting — it stays in the notification centre afterwards.
+// No window, nothing to click.
+function announceInstalling(): void {
+  const version = downloadedVersion ? ` v${downloadedVersion}` : ''
+  showToast('Tunnel Manager กำลังอัปเดต', `กำลังติดตั้ง${version} — แอปจะปิดประมาณ 2-3 นาที แล้วเปิดกลับมาเองโดยไม่ต้องทำอะไร`)
 }
 
 // The install did not go ahead: drop the marker so the guard stands down.
@@ -284,9 +294,17 @@ function armForceExit(): void {
   }, FORCE_EXIT_AFTER_MS)
 }
 
+// True while a boot is parked behind a still-running installer (see below) — main.ts
+// uses it to tell a user who opens the app in the meantime what is going on.
+let waitingForInstaller = false
+export function isWaitingForInstaller(): boolean {
+  return waitingForInstaller
+}
+
 // Boot-time, before the server starts: an install marker whose installer is still
 // running means the app folder is half-written (see waitForInstallerExit).
-export async function waitForInstallerToFinish(): Promise<void> {
+// `onWait` fires once when that wait begins (main.ts: tray tooltip + toast).
+export async function waitForInstallerToFinish(onWait?: () => void): Promise<void> {
   if (process.platform !== 'win32') return
   const tasklist = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe')
   const isRunning = (image: string) =>
@@ -296,10 +314,19 @@ export async function waitForInstallerToFinish(): Promise<void> {
       })
     })
   try {
-    const r = await waitForInstallerExit(TUNNEL_DATA_DIR, { isRunning, sleep: (ms: number) => new Promise(res => setTimeout(res, ms)) })
+    const r = await waitForInstallerExit(TUNNEL_DATA_DIR, {
+      isRunning,
+      sleep: (ms: number) => new Promise(res => setTimeout(res, ms)),
+      onWait: () => {
+        waitingForInstaller = true
+        onWait?.()
+      },
+    })
     if (r.waited) log(`[updater] installer ${r.image} was still running at boot — waited ${Math.round((r.waitedMs ?? 0) / 1000)}s${r.timedOut ? ' (gave up)' : ''}`)
   } catch (err) {
     log(`[updater] installer wait failed (continuing): ${(err as Error).message}`)
+  } finally {
+    waitingForInstaller = false
   }
 }
 
@@ -312,6 +339,8 @@ export function reportInterruptedInstall(): void {
   if (outcome === 'success') {
     log(`[updater] install verified: v${marker.fromVersion} -> v${app.getVersion()}`)
     writeUpdateStatus(TUNNEL_DATA_DIR, { lastInstallError: null })
+    // The window only appears 30-60 s from now (server start-up), so say it now.
+    showToast('Tunnel Manager อัปเดตแล้ว', `อัปเดตเป็น v${app.getVersion()} เรียบร้อย — กำลังเปิดแอป อีกสักครู่`)
     return
   }
   const pending = findPendingInstaller(getAppCacheBase(), app.getName(), process.platform)
@@ -351,6 +380,7 @@ function installFromPendingDisk(): void {
   }
 
   prepareInstall(installerPath)
+  announceInstalling()
   try {
     const args = buildInstallerArgs(process.platform)
     log(`[updater] spawning pending installer: ${installerPath} ${args.join(' ')}`)
@@ -375,6 +405,21 @@ function installFromPendingDisk(): void {
 // session still picks up updates without the user opening the tray menu.
 export function startPeriodicChecks(): NodeJS.Timeout {
   return setInterval(checkForUpdates, CHECK_INTERVAL_MS)
+}
+
+// A toast that is not tied to the tray icon: it works before the tray exists (early
+// boot) and keeps living in the notification centre after the process is gone.
+// Falls back to the tray balloon where toasts are unsupported. Never throws.
+export function showToast(title: string, body: string): void {
+  try {
+    if (Notification.isSupported()) {
+      new Notification({ title, body, silent: true }).show()
+      return
+    }
+    trayRef?.displayBalloon({ title, content: body })
+  } catch (err) {
+    log(`[updater] toast failed: ${(err as Error).message}`)
+  }
 }
 
 function notify(title: string, body: string): void {

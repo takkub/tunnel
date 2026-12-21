@@ -9,7 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  # v1.1.23 lost tunnel-1.1.23-win-x64.exe.blockmap: the Windows and macOS jobs
+  # both found no release and each created its own draft; the fallback step
+  # below then kept one and deleted the other draft together with the assets
+  # (blockmap included) electron-builder had uploaded into it. One draft,
+  # created here before either build starts, means they both upload into it.
+  prepare:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Create the single draft release (if none exists for this tag)
+        shell: bash
+        run: |
+          if gh release list --limit 30 --json tagName --jq '.[].tagName' | grep -qx "$GITHUB_REF_NAME"; then
+            echo "release for $GITHUB_REF_NAME already exists"
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "${GITHUB_REF_NAME#v}" --notes ""
+          fi
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +114,7 @@ jobs:
             desktop/dist-artifacts/*.exe
             desktop/dist-artifacts/*.dmg
             desktop/dist-artifacts/*.zip
+            desktop/dist-artifacts/*.blockmap
             desktop/dist-artifacts/latest*.yml
           if-no-files-found: warn
           retention-days: 30
@@ -108,5 +130,22 @@ jobs:
             desktop/dist-artifacts/*.exe
             desktop/dist-artifacts/*.dmg
             desktop/dist-artifacts/*.zip
+            desktop/dist-artifacts/*.blockmap
             desktop/dist-artifacts/latest*.yml
           fail_on_unmatched_files: false
+
+  # A green build is not a complete release (v1.1.23 was green without its
+  # Windows blockmap): fail loudly if a required asset is missing.
+  verify-assets:
+    needs: build
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the release has every required asset
+        run: node scripts/verify-release-assets.js ${{ github.ref_name }}

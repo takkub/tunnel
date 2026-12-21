@@ -13,6 +13,8 @@ import {
   startPeriodicChecks,
   reportInterruptedInstall,
   waitForInstallerToFinish,
+  isWaitingForInstaller,
+  showToast,
 } from './updater'
 import { appendLog } from './log'
 
@@ -27,6 +29,10 @@ let serverUrl = ''
 let quitting = false
 let downloadedUpdateVersion: string | null = null
 let autostartRetryTimer: NodeJS.Timeout | null = null
+// Someone opened the app (double-click / shortcut) while it was still starting or
+// waiting for the installer: no window exists yet, so remember to show it.
+let showWindowWhenReady = false
+let lastStartingToastAt = 0
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -40,6 +46,21 @@ if (!gotLock) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
       mainWindow.focus()
+      return
+    }
+    // No window yet (waiting for a running installer, or the server is still
+    // starting): used to do nothing at all, so the user saw nothing and double-
+    // clicked again. One toast per click burst, no dialog, nothing to dismiss.
+    showWindowWhenReady = true
+    if (Date.now() - lastStartingToastAt > 10_000) {
+      lastStartingToastAt = Date.now()
+      log(`[main] second instance opened before the window exists (waitingForInstaller=${isWaitingForInstaller()}) — showing a toast, window will open when ready`)
+      showToast(
+        'Tunnel Manager',
+        isWaitingForInstaller()
+          ? 'กำลังติดตั้งอัปเดตอยู่ — รอสักครู่ แอปจะเปิดเองเมื่อติดตั้งเสร็จ'
+          : 'กำลังเริ่มต้นแอป — รอสักครู่ หน้าต่างจะเปิดเองเมื่อพร้อม'
+      )
     }
   })
 
@@ -58,7 +79,17 @@ if (!gotLock) {
 
 async function bootstrap() {
   log(`[main] bootstrap starting — app v${app.getVersion()}, packaged=${app.isPackaged}`)
-  await waitForInstallerToFinish()
+  // The tray comes first so there is something to see (tooltip) while we wait for a
+  // running installer or for the server — it used to appear only after both.
+  createTray()
+  tray?.setToolTip('Tunnel Manager — กำลังเริ่มต้น…')
+  await waitForInstallerToFinish(() => {
+    tray?.setToolTip('Tunnel Manager — กำลังติดตั้งอัปเดต แอปจะเปิดเองเมื่อเสร็จ')
+    // The installer's own --force-run launch (--updated) needs no explanation.
+    if (!process.argv.includes('--updated')) {
+      showToast('Tunnel Manager', 'กำลังติดตั้งอัปเดตอยู่ — แอปจะเปิดเองเมื่อติดตั้งเสร็จ ไม่ต้องทำอะไร')
+    }
+  })
   reportInterruptedInstall()
   try {
     const { url } = await startServer()
@@ -74,8 +105,8 @@ async function bootstrap() {
   applyLoginItemSettings(readDesktopSettings())
   watchDesktopSettings(settings => applyLoginItemSettings(settings))
 
-  createWindow(shouldStartHidden())
-  createTray()
+  createWindow(shouldStartHidden() && !showWindowWhenReady)
+  tray?.setToolTip('Tunnel Manager')
   initUpdater(tray, version => {
     downloadedUpdateVersion = version
     rebuildTrayMenu()
