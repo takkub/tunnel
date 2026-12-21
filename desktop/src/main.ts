@@ -12,6 +12,7 @@ import {
   installUpdate,
   startPeriodicChecks,
   reportInterruptedInstall,
+  waitForInstallerToFinish,
 } from './updater'
 import { appendLog } from './log'
 
@@ -29,6 +30,9 @@ let autostartRetryTimer: NodeJS.Timeout | null = null
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
+  // Silent exit used to leave no trace: after an update, an installer/guard-launched
+  // instance losing the lock to a still-alive old one looked like "app never came back".
+  log('[main] another instance holds the single-instance lock — exiting')
   app.quit()
 } else {
   app.on('second-instance', () => {
@@ -54,6 +58,7 @@ if (!gotLock) {
 
 async function bootstrap() {
   log(`[main] bootstrap starting — app v${app.getVersion()}, packaged=${app.isPackaged}`)
+  await waitForInstallerToFinish()
   reportInterruptedInstall()
   try {
     const { url } = await startServer()
